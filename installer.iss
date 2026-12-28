@@ -13,6 +13,7 @@ AppPublisherURL=https://github.com/dustinle48/reelcut
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Reelcut
 DisableProgramGroupPage=yes
+SetupIconFile=assets\reelcut.ico
 UninstallDisplayIcon={app}\reelcut.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

@@ -30,10 +30,13 @@ const NAME: &str = "Reelcut";
 const FOLDER_KEY: &str = "folder";
 
 fn main() -> eframe::Result {
+    let logo = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"));
+    let logo = logo.expect("the logo is a picture");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 700.0])
-            .with_min_inner_size([760.0, 560.0]),
+            .with_min_inner_size([760.0, 560.0])
+            .with_icon(logo),
         ..Default::default()
     };
     eframe::run_native(
