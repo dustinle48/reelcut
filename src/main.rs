@@ -1,7 +1,9 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod keys;
 mod look;
 mod picture;
+mod settings;
 mod timeline;
 
 use eframe::egui::containers::menu::MenuButton;
@@ -9,6 +11,7 @@ use eframe::egui::{
     self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Slider, Ui,
     Vec2, WidgetInfo, vec2,
 };
+use keys::{Action, Keys};
 use look::Icon;
 use picture::{Grip, Picture};
 use reelcut::edit::{Clip, Crop, Edit, End, INSIDE, SMALLEST};
@@ -18,6 +21,7 @@ use reelcut::preview::{Player, Stills, Volume, Wake};
 use reelcut::progress::Progress;
 use reelcut::source::Source;
 use reelcut::update::{self, Update};
+use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -46,8 +50,9 @@ fn main() -> eframe::Result {
             let mut app = App::new(&cc.egui_ctx);
             let folder = cc.storage.and_then(|s| s.get_string(FOLDER_KEY));
             app.folder = folder.filter(|f| !f.is_empty()).map(PathBuf::from);
+            app.keys = cc.storage.map(Keys::load).unwrap_or_default();
             app.add(std::env::args_os().skip(1).map(PathBuf::from));
-            if update::is_installed() {
+            if app.is_installed {
                 app.look_for_update();
             }
             Ok(Box::new(app))
@@ -131,8 +136,14 @@ struct App {
     opened: Receiver<Opened>,
     opening: usize,
     problems: Vec<String>,
-    looking: Option<JoinHandle<Option<Update>>>,
+    is_installed: bool,
+    looking: Option<JoinHandle<Result<Option<Update>, String>>>,
+    /// What came of looking, unless there is an update.
+    looked: String,
     updating: Option<Updating>,
+    keys: Keys,
+    /// While the settings are shown.
+    settings: Option<Settings>,
     /// Arrow keys that were pressed since the window was last drawn.
     arrows: Vec<(Key, Modifiers)>,
 }
@@ -183,8 +194,12 @@ impl App {
             opened,
             opening: 0,
             problems: Vec::new(),
+            is_installed: update::is_installed(),
             looking: None,
+            looked: String::new(),
             updating: None,
+            keys: Keys::default(),
+            settings: None,
             arrows: Vec::new(),
         }
     }
@@ -386,7 +401,7 @@ impl App {
             ui.input(|i| {
                 i.events.iter().any(|event| {
                     matches!(event, Event::Key { key, pressed: true, repeat: false, modifiers: m, .. }
-                        if *key == wanted && m.matches_logically(modifiers))
+                        if *key == wanted && m.matches_exact(modifiers))
                 })
             })
         };
@@ -421,23 +436,20 @@ impl App {
             }
             return;
         }
-        if pressed(Modifiers::CTRL, Key::O) {
-            self.pick_videos();
-        }
-        // With Shift it means "redo" elsewhere, so it must not undo.
-        if pressed(Modifiers::CTRL, Key::Z) && !ui.input(|i| i.modifiers.shift) {
-            self.undo();
+        let is_on_clip =
+            (0..self.edit.clips().len()).any(|n| focused == Some(timeline::clip_id(n)));
+        for action in Action::ALL {
+            let key = self.keys.of(action);
+            // On a button, it presses the button.
+            let is_for_button = key.logical_key == Key::Space && focused.is_some() && !is_on_clip;
+            if pressed(key.modifiers, key.logical_key) && !is_for_button {
+                self.act(action);
+            }
         }
         let Some(spot) = self.edit.find(self.playhead) else {
             return;
         };
         let clip_id = timeline::clip_id(spot.clip);
-        let is_on_clip =
-            (0..self.edit.clips().len()).any(|n| focused == Some(timeline::clip_id(n)));
-        // On a button, it presses the button.
-        if pressed(Modifiers::NONE, Key::Space) && (focused.is_none() || is_on_clip) {
-            self.play_or_pause();
-        }
         for (key, modifiers) in arrows {
             let forward = key == Key::ArrowRight;
             if modifiers.ctrl {
@@ -455,27 +467,23 @@ impl App {
                 self.seek(self.edit.step(self.playhead, forward));
             }
         }
-        if pressed(Modifiers::CTRL, Key::K) {
-            self.at_playhead(Edit::split);
-        }
-        for (key, change) in [
-            (Key::Q, Edit::cut_before as Change),
-            (Key::W, Edit::cut_after),
-            (Key::U, Edit::uncut),
-            (Key::Delete, Edit::delete),
-        ] {
-            if pressed(Modifiers::NONE, key) {
-                self.at_playhead(change);
-            }
-        }
-        if pressed(Modifiers::NONE, Key::R) {
-            self.rotate();
-        }
-        if pressed(Modifiers::NONE, Key::V) {
-            self.tool = Tool::Selection;
-        }
-        if pressed(Modifiers::NONE, Key::C) {
-            self.tool = Tool::Razor;
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::AddVideos => self.pick_videos(),
+            Action::Undo => self.undo(),
+            // The rest is for videos.
+            _ if self.edit.clips().is_empty() => {}
+            Action::Play => self.play_or_pause(),
+            Action::CutBefore => self.at_playhead(Edit::cut_before),
+            Action::Split => self.at_playhead(Edit::split),
+            Action::CutAfter => self.at_playhead(Edit::cut_after),
+            Action::Uncut => self.at_playhead(Edit::uncut),
+            Action::Delete => self.at_playhead(Edit::delete),
+            Action::Rotate => self.rotate(),
+            Action::Selection => self.tool = Tool::Selection,
+            Action::Razor => self.tool = Tool::Razor,
         }
     }
 
@@ -502,6 +510,10 @@ impl App {
     }
 
     fn show(&mut self, ui: &mut Ui) {
+        if self.settings.is_some() {
+            self.show_settings(ui);
+            return;
+        }
         self.keys(ui);
         if self.cropping.is_some() {
             self.crop_bar(ui);
@@ -539,22 +551,33 @@ impl App {
         ui.horizontal(|ui| {
             let button = Button::new((Icon::Add.text(12.0), "Add videos"));
             let button = look::named(ui.add(button), "Add videos");
-            if button.on_hover_text("Ctrl+O, or drop them here").clicked() {
+            if button
+                .on_hover_text(format!(
+                    "{}, or drop them here",
+                    self.keys.text(Action::AddVideos)
+                ))
+                .clicked()
+            {
                 self.pick_videos();
             }
             let button = Button::new((Icon::Undo.text(12.0), "Undo"));
             let button = look::named(ui.add_enabled(self.edit.can_undo(), button), "Undo");
-            if button.on_hover_text("Ctrl+Z").clicked() {
+            if button.on_hover_text(self.keys.text(Action::Undo)).clicked() {
                 self.undo();
             }
             if self.opening > 0 {
                 let videos = if self.opening == 1 { "video" } else { "videos" };
                 ui.weak(format!("Opening {} {videos}…", self.opening));
             }
-            if self.edit.clips().is_empty() {
-                return;
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if look::icon_button(ui, Icon::Settings, "Settings").clicked() {
+                    // Pauses.
+                    self.seek(self.playhead);
+                    self.settings = Some(Settings::default());
+                }
+                if self.edit.clips().is_empty() {
+                    return;
+                }
                 let button = Button::new((Icon::Crop.text(12.0), "Crop"));
                 let button = look::named(ui.add(button), "Crop");
                 if button
@@ -566,7 +589,10 @@ impl App {
                 let button = Button::new((Icon::Rotate.text(12.0), "Rotate"));
                 let button = look::named(ui.add(button), "Rotate");
                 if button
-                    .on_hover_text("A quarter turn clockwise (R)")
+                    .on_hover_text(format!(
+                        "A quarter turn clockwise ({})",
+                        self.keys.text(Action::Rotate)
+                    ))
                     .clicked()
                 {
                     self.rotate();
@@ -614,6 +640,7 @@ impl App {
     }
 
     fn look_for_update(&mut self) {
+        self.looked.clear();
         let wake = self.wake.clone();
         self.looking = Some(std::thread::spawn(move || {
             let found = update::check(env!("CARGO_PKG_VERSION"));
@@ -634,8 +661,11 @@ impl App {
 
     fn follow_update(&mut self, ctx: &egui::Context) {
         if let Some(thread) = self.looking.take_if(|thread| thread.is_finished()) {
-            let found = thread.join().ok().flatten();
-            self.updating = found.map(Updating::Offered);
+            match thread.join().expect("looking doesn't panic") {
+                Ok(Some(update)) => self.updating = Some(Updating::Offered(update)),
+                Ok(None) => self.looked = "You have the newest version.".into(),
+                Err(problem) => self.looked = problem,
+            }
         }
         let is_loaded = |updating: &mut Updating| matches!(updating, Updating::Loading(_, t) if t.is_finished());
         if let Some(Updating::Loading(update, thread)) = self.updating.take_if(is_loaded) {
@@ -827,7 +857,7 @@ impl App {
             };
             let button = Button::new((icon.text(12.0), text)).min_size(vec2(PLAY, look::HEIGHT));
             let button = look::named(ui.add(button), text);
-            if button.on_hover_text("Space").clicked() {
+            if button.on_hover_text(self.keys.text(Action::Play)).clicked() {
                 self.play_or_pause();
             }
             if look::icon_button(
@@ -870,30 +900,31 @@ impl App {
 
     fn cutting(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (name, change, hint) in [
+            for (action, change, hint) in [
                 (
-                    "Cut before",
+                    Action::CutBefore,
                     Edit::cut_before as Change,
-                    "Drops the part of this clip before the playhead (Q)",
+                    "Drops the part of this clip before the playhead",
                 ),
-                ("Split", Edit::split, "Makes two clips of this one (Ctrl+K)"),
+                (Action::Split, Edit::split, "Makes two clips of this one"),
                 (
-                    "Cut after",
+                    Action::CutAfter,
                     Edit::cut_after,
-                    "Drops the part of this clip after the playhead (W)",
+                    "Drops the part of this clip after the playhead",
                 ),
                 (
-                    "Uncut",
+                    Action::Uncut,
                     Edit::uncut,
-                    "Brings back what was cut at the nearest end of this clip (U)",
+                    "Brings back what was cut at the nearest end of this clip",
                 ),
-                ("Delete", Edit::delete, "Takes this clip out (Delete)"),
+                (Action::Delete, Edit::delete, "Takes this clip out"),
             ] {
                 let can = self.edit.can(change, self.playhead);
-                let button = ui.add_enabled(can, Button::new(name));
-                let button = button.on_hover_text(hint).on_disabled_hover_text(hint);
+                let button = ui.add_enabled(can, Button::new(action.name()));
+                let hint = format!("{hint} ({})", self.keys.text(action));
+                let button = button.on_hover_text(&hint).on_disabled_hover_text(hint);
                 if button.clicked() {
-                    self.at_playhead(change);
+                    self.act(action);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -923,15 +954,22 @@ impl App {
             let column = vec2(look::HEIGHT, timeline::HEIGHT);
             ui.allocate_ui_with_layout(column, Layout::top_down(Align::Center), |ui| {
                 ui.add_space(timeline::CLIPS);
-                for (tool, icon, name) in [
+                for (tool, icon, action, name) in [
                     (
                         Tool::Selection,
                         Icon::Selection,
-                        "Select, move and trim (V)",
+                        Action::Selection,
+                        "Select, move and trim",
                     ),
-                    (Tool::Razor, Icon::Razor, "Razor: split where you click (C)"),
+                    (
+                        Tool::Razor,
+                        Icon::Razor,
+                        Action::Razor,
+                        "Razor: split where you click",
+                    ),
                 ] {
-                    if look::tool_button(ui, icon, name, self.tool == tool).clicked() {
+                    let name = format!("{name} ({})", self.keys.text(action));
+                    if look::tool_button(ui, icon, &name, self.tool == tool).clicked() {
                         self.tool = tool;
                     }
                 }
@@ -1135,8 +1173,11 @@ impl App {
     }
 
     /// egui moves the focus with the arrow keys. Here they move the playhead,
-    /// except in menus and on the sliders.
+    /// except in menus, on the sliders and in the settings.
     fn take_arrows(&mut self, ctx: &egui::Context, input: &mut RawInput) {
+        if self.settings.is_some() {
+            return;
+        }
         let focused = ctx.memory(|memory| memory.focused());
         let is_on_slider =
             focused.is_some() && [self.volume_id, self.brightness_id].contains(&focused);
@@ -1197,6 +1238,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let folder = self.folder.as_ref().map(|f| f.display().to_string());
         storage.set_string(FOLDER_KEY, folder.unwrap_or_default());
+        self.keys.save(storage);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

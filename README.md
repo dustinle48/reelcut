@@ -43,11 +43,13 @@ After that, Reelcut tells you when there is a newer version. It is only installe
 | Ctrl+Z | Undo |
 | Ctrl+O | Add videos |
 
+The gear wheel opens the settings. There you can change these keys (except the arrow keys), choose a light or dark theme, and check for a newer version.
+
 ## Your videos stay with you
 
 Nothing about your videos ever leaves your computer: not the videos, not their names, no statistics. There is no account.
 
-Reelcut uses the internet for one thing. When it opens, it asks GitHub for the number of the newest version, and it downloads that version if you choose "Update".
+Reelcut uses the internet for one thing. When it opens, and when you choose "Check for a newer version", it asks GitHub for the number of the newest version, and it downloads that version if you choose "Update".
 
 ## Good to know
 

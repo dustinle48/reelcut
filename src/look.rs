@@ -174,6 +174,7 @@ pub enum Icon {
     Remove,
     Rotate,
     Selection,
+    Settings,
     SoundOff,
     SoundOn,
     Undo,
@@ -199,6 +200,7 @@ impl Icon {
             Icon::Remove => "\u{E711}",
             Icon::Rotate => "\u{E7AD}",
             Icon::Selection => "\u{E8B0}",
+            Icon::Settings => "\u{E713}",
             Icon::SoundOff => "\u{E74F}",
             Icon::SoundOn => "\u{E767}",
             Icon::Undo => "\u{E7A7}",
@@ -265,6 +267,19 @@ pub fn tool_button(ui: &mut Ui, icon: Icon, name: &str, chosen: bool) -> Respons
     response
 }
 
+/// One of several choices with words.
+pub fn radio(ui: &mut Ui, chosen: bool, text: &str) -> Response {
+    let c = colours(ui);
+    let response = ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [&mut widgets.inactive, &mut widgets.hovered] {
+            widget.bg_stroke.color = c.weak;
+        }
+        ui.radio(chosen, text)
+    });
+    response.inner
+}
+
 /// A slider with a thin line and a round handle, as high as a button.
 pub fn slider(ui: &mut Ui, slider: Slider) -> Response {
     let c = colours(ui);
@@ -313,7 +328,7 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    const ALL: [Icon; 20] = [
+    const ALL: [Icon; 21] = [
         Icon::Add,
         Icon::Crop,
         Icon::Done,
@@ -327,6 +342,7 @@ mod tests {
         Icon::Remove,
         Icon::Rotate,
         Icon::Selection,
+        Icon::Settings,
         Icon::SoundOff,
         Icon::SoundOn,
         Icon::Undo,

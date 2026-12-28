@@ -93,7 +93,7 @@ fn installs_updates_and_uninstalls() {
 fn the_newest_version_can_be_downloaded() {
     let mut found = None;
     wait("no update was found", || {
-        found = update::check("0.0.1");
+        found = update::check("0.0.1").ok().flatten();
         found.is_some() || {
             std::thread::sleep(Duration::from_secs(10));
             false
@@ -101,7 +101,7 @@ fn the_newest_version_can_be_downloaded() {
     });
     let found = found.unwrap();
     assert_eq!(found.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(update::check(env!("CARGO_PKG_VERSION")), None);
+    assert_eq!(update::check(env!("CARGO_PKG_VERSION")), Ok(None));
     let file = found.download().unwrap();
     assert_eq!(file.file_name().unwrap(), SMALL);
     let built = std::fs::read(installers().join(SMALL)).unwrap();

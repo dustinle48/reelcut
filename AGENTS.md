@@ -45,13 +45,15 @@ The project builds without Microsoft's C++ build tools, as Reelmend does: toolch
 
 ## Code
 
-`main.rs`, `look.rs`, `timeline.rs` and `picture.rs` are the program; the rest is a library that works without a window.
+`main.rs`, `settings.rs`, `keys.rs`, `look.rs`, `timeline.rs` and `picture.rs` are the program; the rest is a library that works without a window.
 
 | File | What it does |
 |---|---|
 | `src/main.rs` | The window: keys, buttons, playing, cropping and the export bar |
 | `src/timeline.rs` | Draws the timeline, and says what the user wants changed on it |
 | `src/picture.rs` | The preview and the crop box |
+| `src/settings.rs` | The settings page |
+| `src/keys.rs` | The hot keys, and which ones can be used |
 | `src/look.rs` | Fonts, colours, icons and shared buttons |
 | `src/edit.rs` | The clips, every change to them, and undo |
 | `src/graph.rs` | An edit as FFmpeg inputs and filters |
@@ -62,6 +64,8 @@ The project builds without Microsoft's C++ build tools, as Reelmend does: toolch
 | `src/ffmpeg.rs` | Finds and starts FFmpeg |
 | `src/update.rs` | Finds, downloads and starts updates |
 | `src/progress.rs` | Progress and cancelling |
+| `assets/logo.ps1` | Draws the logo. Change it here, then run it |
+| `build.rs` | Puts the logo into the exe |
 
 Words used in the code:
 

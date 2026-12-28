@@ -98,7 +98,7 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
 | In crop: arrows / with Shift, Enter, Esc | Move / resize the box, done, cancel |
 
 - **Mixed clips:** the first clip sets the picture size. It also sets the frame rate, up to 60 **(my call)**. Other clips are fitted with black bars, never stretched. A clip without sound is silent.
-- **Look (my call):** Reelmend's colours, fonts and icons, light and dark following Windows. Export is the only coloured button. Click targets are at least 32 points high.
+- **Look (my call):** Reelmend's colours, fonts and icons, light and dark following Windows unless changed in the settings. Export is the only coloured button. Click targets are at least 32 points high.
 
 ### Exporting
 
@@ -116,10 +116,18 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
 
 Quality is fixed at a level where the loss can't be seen. Files can be larger than the originals. WebM exports will be clearly slower than the others.
 
+### Settings
+
+A button with a gear wheel opens them in place of everything else, and playing pauses.
+
+- **Theme:** the same as Windows, light or dark.
+- **Hot keys:** every key in the table above can be changed, except the arrow keys, Enter and Esc. A key that another action has is swapped with it, so that no action is left without one **(my call)**. Keys that Windows or the app needs are refused.
+- **Version:** shows it, and checks for a newer one when asked.
+
 ### Installing and updating
 
 - `Reelcut-Setup.exe` installs the app for one user, without an administrator.
-- An installed app asks GitHub for the newest version when it is opened. If there is one, a message offers it, and nothing happens without a click on "Update". The user chose this over updating by itself.
+- An installed app asks GitHub for the newest version when it is opened, and when asked to in the settings. If there is one, a message offers it, and nothing happens without a click on "Update". The user chose this over updating by itself.
 - Installing closes the app and opens it again. If there is a video in the window, the app asks once more, because edits can't be saved.
 - The update is about 5 MB, because it leaves out FFmpeg as long as that stays the same.
 - Not signed, so Windows may warn when the installer is opened.

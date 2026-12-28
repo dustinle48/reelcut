@@ -1039,6 +1039,7 @@ fn everything_can_be_reached_with_tab() {
     for name in [
         "Add videos",
         "Undo",
+        "Settings",
         "Brightness",
         "Rotate",
         "Crop",
@@ -1066,6 +1067,150 @@ fn everything_can_be_reached_with_tab() {
         let is_reached = reached.iter().any(|thing| thing.starts_with(name));
         assert!(is_reached, "{name}: {reached:#?}");
     }
+}
+
+#[test]
+fn the_settings_open_and_close() {
+    for close in ["Done", "Esc"] {
+        let mut user = User::with(&["a"]);
+        user.click("Settings");
+        assert!(user.has("Theme") && !user.has("Export"));
+        // The hot keys are off here.
+        user.press(Key::Delete);
+        assert_eq!(user.clips(), "a0-10");
+        match close {
+            "Done" => user.click("Done"),
+            _ => user.press(Key::Escape),
+        }
+        assert!(!user.has("Theme") && user.has("Export"), "{close}");
+    }
+    let mut user = User::with(&[]);
+    user.click("Settings");
+    assert!(user.has("Theme"));
+}
+
+#[test]
+fn the_theme_can_be_chosen() {
+    use egui::ThemePreference as Theme;
+    let mut user = User::with(&[]);
+    user.click("Settings");
+    assert!(user.find("Same as Windows").chosen);
+    for (name, theme) in [
+        ("Dark", Theme::Dark),
+        ("Light", Theme::Light),
+        ("Same as Windows", Theme::System),
+    ] {
+        user.click(name);
+        assert!(user.find(name).chosen);
+        assert_eq!(user.ctx.options(|o| o.theme_preference), theme);
+    }
+}
+
+#[test]
+fn a_hot_key_can_be_changed() {
+    let mut user = User::with(&["a"]);
+    user.click("Settings");
+    user.click("Split: Ctrl+K");
+    assert!(user.has("Press a key"));
+    user.press(Key::S);
+    assert!(user.has("Split: S") && !user.has("Press a key"));
+    user.click("Done");
+    user.app.seek(5.0);
+    user.key(Modifiers::CTRL, Key::K);
+    assert_eq!(user.clips(), "a0-10");
+    user.press(Key::S);
+    assert_eq!(user.clips(), "a0-5 a5-10");
+    user.click("Settings");
+    user.click("Original keys");
+    assert!(user.has("Split: Ctrl+K"));
+}
+
+#[test]
+fn a_hot_key_that_is_taken_is_swapped() {
+    let mut user = User::with(&["a"]);
+    user.click("Settings");
+    user.click("Cut before: Q");
+    user.press(Key::W);
+    assert!(user.has("Cut before: W") && user.has("Cut after: Q"));
+    assert!(user.has("“Cut after” now has Q"));
+    // Also in the smallest window, everything can be seen.
+    user.size = vec2(760.0, 560.0);
+    user.wait();
+    assert!(user.find("Original keys").place.bottom() <= 544.0);
+}
+
+#[test]
+fn a_hot_key_can_be_changed_with_the_keyboard() {
+    let mut user = User::with(&["a"]);
+    user.click("Settings");
+    let razor = user.find("Razor: C").id;
+    user.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL));
+    for _ in 0..40 {
+        user.press(Key::Tab);
+        let focused = user.ctx.memory(|memory| memory.focused());
+        if focused.map(|id| id.accesskit_id()) == Some(razor) {
+            break;
+        }
+    }
+    // The key that starts it isn't the answer, and some can't be used.
+    user.press(Key::Enter);
+    for key in [Key::Tab, Key::ArrowDown, Key::Enter] {
+        user.press(key);
+        assert!(user.has("Press a key"), "{key:?}");
+        assert!(user.has("Reelcut can't use"), "{key:?}");
+    }
+    // Pressed on the way to Ctrl+Shift+R.
+    user.press(Key::ControlLeft);
+    user.key(Modifiers::CTRL | Modifiers::SHIFT, Key::R);
+    assert!(user.has("Razor: Ctrl+Shift+R") && !user.has("Reelcut can't use"));
+    // Space would press the button again.
+    user.press(Key::Enter);
+    user.press(Key::Space);
+    assert!(user.has("Razor: Space") && !user.has("Press a key"));
+    // Esc leaves the key as it is, and the settings open.
+    user.press(Key::Enter);
+    user.press(Key::Escape);
+    assert!(user.has("Razor: Space") && !user.has("Press a key"));
+}
+
+#[test]
+fn a_hot_key_needs_exactly_its_keys() {
+    let mut user = User::with(&["a"]);
+    user.app.seek(5.0);
+    for modifiers in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::ALT] {
+        user.key(modifiers, Key::Q);
+        assert_eq!(user.clips(), "a0-10", "{modifiers:?}");
+    }
+}
+
+#[test]
+fn looks_for_a_newer_version_when_asked() {
+    let looked = |result: Result<Option<Update>, String>| {
+        let mut user = User::with(&[]);
+        user.app.is_installed = true;
+        user.click("Settings");
+        assert!(user.has(concat!("Reelcut ", env!("CARGO_PKG_VERSION"))));
+        assert!(user.find("Check for a newer").enabled);
+        let thread = std::thread::spawn(move || result);
+        while !thread.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        user.app.looking = Some(thread);
+        user.wait();
+        user
+    };
+    assert!(looked(Ok(None)).has("You have the newest version."));
+    assert!(looked(Err("GitHub couldn't be reached.".into())).has("GitHub couldn't"));
+    let mut user = looked(Ok(Some(Update::default())));
+    assert!(user.has("Version") && user.find("Update").enabled);
+    assert!(!user.find("Check for a newer").enabled);
+    user.click("Not now");
+    assert!(user.find("Check for a newer").enabled);
+
+    // A copy that wasn't installed can't be updated.
+    let mut user = User::with(&[]);
+    user.click("Settings");
+    assert!(!user.find("Check for a newer").enabled);
 }
 
 #[test]

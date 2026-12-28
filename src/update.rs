@@ -32,20 +32,22 @@ pub fn is_installed() -> bool {
     app.with_file_name("unins000.exe").is_file()
 }
 
-/// Asks GitHub for a version newer than `current`. `None` also without internet.
-pub fn check(current: &str) -> Option<Update> {
+/// Asks GitHub for a version newer than `current`.
+pub fn check(current: &str) -> Result<Option<Update>, String> {
     // Left over from the last update.
     let _ = std::fs::remove_dir_all(downloads());
     let address = format!("https://api.github.com/repos/{PROJECT}/releases/latest");
-    let output = curl().args(["--max-time", "20", &address]).output().ok()?;
-    newer(&output.stdout, current)
+    let output = curl().args(["--max-time", "20", &address]).output();
+    let found = output.ok().and_then(|o| newer(&o.stdout, current));
+    found.ok_or_else(|| "GitHub couldn't be reached. Try again later.".into())
 }
 
-fn newer(facts: &[u8], current: &str) -> Option<Update> {
+/// `None` if the answer makes no sense.
+fn newer(facts: &[u8], current: &str) -> Option<Option<Update>> {
     let facts: Value = serde_json::from_slice(facts).ok()?;
     let version = numbers(facts["tag_name"].as_str()?.strip_prefix('v')?)?;
     if version <= numbers(current)? {
-        return None;
+        return Some(None);
     }
     let files = facts["assets"].as_array()?;
     // FFmpeg is most of the size, so there is an installer without it.
@@ -55,11 +57,11 @@ fn newer(facts: &[u8], current: &str) -> Option<Update> {
         .find_map(|name| {
             let file = files.iter().find(|file| file["name"] == name.as_str())?;
             let sha256 = file["digest"].as_str()?.strip_prefix("sha256:")?;
-            Some(Update {
+            Some(Some(Update {
                 version: version.map(|number| number.to_string()).join("."),
                 file: name,
                 sha256: sha256.into(),
-            })
+            }))
         })
 }
 
@@ -159,10 +161,10 @@ mod tests {
             ("0.10.0", "v0.9.0", false),
             ("1.0.0", "v0.9.9", false),
         ] {
-            let found = newer(&facts(newest, &BOTH), current);
+            let found = newer(&facts(newest, &BOTH), current).unwrap();
             assert_eq!(found.is_some(), is_newer, "{current} to {newest}");
         }
-        let found = newer(&facts("v0.4.0", &BOTH), "0.3.0").unwrap();
+        let found = newer(&facts("v0.4.0", &BOTH), "0.3.0").unwrap().unwrap();
         assert_eq!(found.version, "0.4.0");
         assert_eq!(found.sha256, SUM);
     }
@@ -171,7 +173,7 @@ mod tests {
     fn takes_the_small_installer_if_ffmpeg_stays_the_same() {
         let address = |files: &[&str]| {
             let found = newer(&facts("v0.4.0", files), "0.3.0");
-            found.map(|update| update.address())
+            found.map(|update| update.unwrap().address())
         };
         let at = |file| {
             Some(format!(
@@ -186,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn strange_answers_are_no_update() {
+    fn strange_answers_are_not_the_newest_version() {
         for facts in [
             &b""[..],
             b"<html>Sign in to this Wi-Fi</html>",
