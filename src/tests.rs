@@ -599,3 +599,127 @@ fn enter_on_a_button_presses_only_that() {
     assert_eq!(crop_of(&user, 0), None);
     user.find("Play");
 }
+
+#[test]
+fn the_type_follows_the_first_video() {
+    let clips = |names: &[&str]| User::with(names).app.edit.clips().to_vec();
+    let mut edit = Edit::default();
+    for name in ["a.mov", "b.mkv"] {
+        edit.add(Arc::new(source(name, 10.0)));
+    }
+    assert_eq!(type_to_use(None, edit.clips()), FileType::Mov);
+    edit.move_to(1, 0);
+    assert_eq!(type_to_use(None, edit.clips()), FileType::Mkv);
+    let picked = Some(FileType::WebM);
+    assert_eq!(type_to_use(picked, edit.clips()), FileType::WebM);
+    for name in ["a.m4v", "a.3gp"] {
+        assert_eq!(type_to_use(None, &clips(&[name])), FileType::Mp4);
+    }
+}
+
+/// Opens the window with one real video, in a folder of its own.
+fn with_video(test: &str, name: &str, seconds: u32) -> (User, PathBuf) {
+    let folder = folder(test);
+    let video = folder.join(name);
+    let made = make_clip(&format!("plain-{seconds}s.mp4"), &PLAIN, seconds);
+    std::fs::copy(made, &video).unwrap();
+    let mut user = User::with(&[]);
+    user.app.add([video]);
+    user.wait_until(|user| !user.app.edit.clips().is_empty());
+    user.wait();
+    (user, folder)
+}
+
+impl User {
+    #[track_caller]
+    fn wait_until(&mut self, done: impl Fn(&User) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(started.elapsed() < Duration::from_secs(20), "took too long");
+            std::thread::sleep(Duration::from_millis(5));
+            self.wait();
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.things.iter().any(|thing| thing.name.starts_with(name))
+    }
+}
+
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let files = std::fs::read_dir(folder).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn exports_next_to_the_first_video() {
+    let (mut user, folder) = with_video("exports_next_to_the_first_video", "x.mp4", 4);
+    user.click("Type: MP4");
+    user.click("MKV");
+    assert!(user.has("Type: MKV"));
+    user.click("Export");
+    user.wait_until(|user| user.has("Saved"));
+    user.find("Saved “x_edited.mkv”");
+    user.find("Open folder");
+    assert_eq!(names(&folder), ["x.mp4", "x_edited.mkv"]);
+    // The message belongs to what was exported, not to what comes after.
+    user.press(Key::R);
+    assert!(!user.has("Saved"));
+}
+
+#[test]
+fn exports_to_a_chosen_folder() {
+    let (mut user, folder) = with_video("exports_to_a_chosen_folder", "x.mp4", 4);
+    let other = common::folder("exports_to_a_chosen_folder_2");
+    user.app.folder = Some(other.clone());
+    user.wait();
+    user.click("Save to: C");
+    user.click("Next to first video");
+    assert_eq!(user.app.folder, None);
+    user.app.folder = Some(other.clone());
+    user.wait();
+    user.click("Export");
+    user.wait_until(|user| user.has("Saved"));
+    assert_eq!(names(&folder), ["x.mp4"]);
+    assert_eq!(names(&other), ["x_edited.mp4"]);
+
+    user.app.folder = Some(other.join("gone"));
+    user.wait();
+    user.click("Export");
+    user.wait_until(|user| user.has("Can't save in"));
+}
+
+#[test]
+fn nothing_can_be_changed_during_an_export() {
+    let (mut user, folder) = with_video("nothing_can_be_changed", "x.webm", 10);
+    let before = user.clips();
+    user.app.seek(5.0);
+    user.wait();
+    user.click("Export");
+    assert!(user.has("Exporting"));
+    for locked in ["Split", "Rotate", "Delete", "Add videos", "Play"] {
+        assert!(!user.find(locked).enabled, "{locked}");
+    }
+    for key in [Key::Q, Key::Delete, Key::R] {
+        user.press(key);
+    }
+    user.click("Split");
+    user.click("Cancel");
+    user.wait_until(|user| !user.has("Exporting"));
+    assert!(user.has("Export was cancelled"));
+    assert_eq!(user.clips(), before);
+    assert_eq!(names(&folder), ["x.webm"]);
+    assert!(user.find("Split").enabled);
+}
+
+#[test]
+fn closing_during_an_export_leaves_nothing() {
+    let (mut user, folder) = with_video("closing_during_an_export", "x.webm", 10);
+    user.click("Export");
+    user.wait_until(|_| names(&folder).len() > 1);
+    user.app.close();
+    assert_eq!(names(&folder), ["x.webm"]);
+}

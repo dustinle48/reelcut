@@ -12,6 +12,8 @@ const HEAVY: &str = "heavy";
 const ICONS: &str = "icons";
 /// Buttons are at least this high.
 pub const HEIGHT: f32 = 32.0;
+/// The height of the main button.
+pub const MAIN_HEIGHT: f32 = 36.0;
 
 /// The colours Windows 11 itself uses, in light and dark.
 pub struct Colours {
@@ -151,6 +153,9 @@ pub fn apply(ctx: &Context) {
 pub enum Icon {
     Add,
     Crop,
+    Done,
+    Down,
+    Error,
     Next,
     Pause,
     Play,
@@ -171,6 +176,9 @@ impl Icon {
         let glyph = match self {
             Icon::Add => "\u{E710}",
             Icon::Crop => "\u{E7A8}",
+            Icon::Done => "\u{E930}",
+            Icon::Down => "\u{E70D}",
+            Icon::Error => "\u{E783}",
             Icon::Next => "\u{E76C}",
             Icon::Pause => "\u{E769}",
             Icon::Play => "\u{E768}",
@@ -205,7 +213,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
         widgets.active.weak_bg_fill = c.blue_hovered;
         widgets.active.bg_stroke.color = c.text;
         let text = heavy(text).color(c.on_blue);
-        ui.add(Button::new(text).min_size(vec2(132.0, 36.0)))
+        ui.add(Button::new(text).min_size(vec2(132.0, MAIN_HEIGHT)))
     })
     .inner
 }

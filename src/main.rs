@@ -4,22 +4,27 @@ mod look;
 mod picture;
 mod timeline;
 
+use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
     self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Ui, Vec2, vec2,
 };
 use look::Icon;
 use picture::{Grip, Picture};
-use reelcut::edit::{Crop, Edit, End, INSIDE, SMALLEST};
+use reelcut::edit::{Clip, Crop, Edit, End, INSIDE, SMALLEST};
+use reelcut::export::{FileType, export};
 use reelcut::graph::Canvas;
 use reelcut::preview::{Player, Stills, Wake};
+use reelcut::progress::Progress;
 use reelcut::source::Source;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use timeline::{Asked, Contents, Tool, View, clock};
 
 const NAME: &str = "Reelcut";
+const FOLDER_KEY: &str = "folder";
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -33,6 +38,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let mut app = App::new(&cc.egui_ctx);
+            let folder = cc.storage.and_then(|s| s.get_string(FOLDER_KEY));
+            app.folder = folder.filter(|f| !f.is_empty()).map(PathBuf::from);
             app.add(std::env::args_os().skip(1).map(PathBuf::from));
             Ok(Box::new(app))
         }),
@@ -51,6 +58,18 @@ const WHOLE: Crop = Crop {
 struct Cropping {
     clip: usize,
     crop: Crop,
+}
+
+struct Export {
+    progress: Arc<Progress>,
+    thread: JoinHandle<Result<PathBuf, String>>,
+}
+
+/// How the last export ended.
+enum Ended {
+    Saved(PathBuf),
+    Cancelled,
+    Failed(String),
 }
 
 type Opened = (PathBuf, Result<Source, String>);
@@ -74,6 +93,13 @@ struct App {
     canvas: Option<Canvas>,
     player: Option<Player>,
     wake: Wake,
+
+    /// Where exports go. `None`: next to the first video.
+    folder: Option<PathBuf>,
+    /// `None`: the type of the first video.
+    file_type: Option<FileType>,
+    export: Option<Export>,
+    ended: Option<Ended>,
 
     /// Videos are opened one after the other, so they are added in this order.
     to_open: Sender<PathBuf>,
@@ -117,6 +143,10 @@ impl App {
             canvas: None,
             player: None,
             wake,
+            folder: None,
+            file_type: None,
+            export: None,
+            ended: None,
             to_open,
             opened,
             opening: 0,
@@ -165,6 +195,7 @@ impl App {
     /// Changes the edit. `change` can say where the playhead goes.
     fn change(&mut self, change: impl FnOnce(&mut Edit) -> Option<f64>) {
         self.player = None;
+        self.ended = None;
         let shows_all = self.view.seconds >= self.edit.seconds();
         let playhead = change(&mut self.edit);
         if shows_all {
@@ -281,7 +312,7 @@ impl App {
 
     fn keys(&mut self, ui: &Ui) {
         let arrows = std::mem::take(&mut self.arrows);
-        if Popup::is_any_open(ui.ctx()) {
+        if Popup::is_any_open(ui.ctx()) || self.export.is_some() {
             return;
         }
         // Holding a key must not cut more than once.
@@ -408,21 +439,26 @@ impl App {
             self.preview(ui, room);
             return;
         }
-        self.top(ui);
+        let is_free = self.export.is_none();
+        ui.add_enabled_ui(is_free, |ui| self.top(ui));
         self.show_problems(ui);
         if self.edit.clips().is_empty() {
             self.drop_area(ui);
             return;
         }
         ui.add_space(4.0);
-        let gaps = ui.spacing().item_spacing.y * 4.0 + 8.0;
-        let below = look::HEIGHT * 2.0 + timeline::HEIGHT + gaps;
+        let gaps = ui.spacing().item_spacing.y * 6.0 + 24.0;
+        let below = look::HEIGHT * 3.0 + timeline::HEIGHT + look::MAIN_HEIGHT + gaps;
         let room = vec2(ui.available_width(), ui.available_height() - below);
         self.preview(ui, room);
-        self.transport(ui);
+        ui.add_enabled_ui(is_free, |ui| {
+            self.transport(ui);
+            ui.add_space(8.0);
+            self.cutting(ui);
+            self.timeline(ui);
+        });
         ui.add_space(8.0);
-        self.cutting(ui);
-        self.timeline(ui);
+        self.export_bar(ui);
     }
 
     fn top(&mut self, ui: &mut Ui) {
@@ -718,6 +754,141 @@ impl App {
         }
     }
 
+    fn export_bar(&mut self, ui: &mut Ui) {
+        if let Some(export) = &self.export {
+            let share = export.progress.share();
+            ui.horizontal(|ui| {
+                ui.set_min_height(look::MAIN_HEIGHT);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        export.progress.cancel();
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(format!("Exporting… {} %", (share * 100.0) as u32));
+                        ui.add(egui::ProgressBar::new(share).desired_height(8.0));
+                    });
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                self.save_to(ui);
+                ui.add_space(8.0);
+                self.choose_type(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if look::primary_button(ui, "Export").clicked() {
+                        self.start_export();
+                    }
+                });
+            });
+        }
+        ui.horizontal(|ui| {
+            let c = look::colours(ui);
+            match &self.ended {
+                Some(Ended::Saved(path)) => {
+                    ui.label(Icon::Done.text(16.0).color(c.green));
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.label(format!("Saved “{name}”"));
+                    if ui.button("Open folder").clicked() {
+                        show_in_folder(path);
+                    }
+                }
+                Some(Ended::Failed(reason)) => {
+                    ui.label(Icon::Error.text(16.0).color(c.red));
+                    ui.add(egui::Label::new(reason).truncate());
+                }
+                Some(Ended::Cancelled) => {
+                    ui.label("Export was cancelled. Nothing was saved.");
+                }
+                None => {
+                    ui.weak("Your originals are never changed.");
+                }
+            }
+        });
+    }
+
+    fn save_to(&mut self, ui: &mut Ui) {
+        const BESIDE: &str = "Next to first video";
+        ui.label("Save to:");
+        let place = self.folder.as_deref().map_or(BESIDE.into(), short_path);
+        let (button, _) = MenuButton::from_button(menu_button(&place)).ui(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            // Without `close`, the menu only goes away after a mouse click.
+            if ui.button(BESIDE).clicked() {
+                ui.close();
+                self.folder = None;
+            }
+            if ui.button("Choose a folder…").clicked() {
+                ui.close();
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.folder = Some(folder);
+                }
+            }
+        });
+        let button = look::named(button, &format!("Save to: {place}"));
+        if let Some(folder) = &self.folder {
+            button.on_hover_text(folder.display().to_string());
+        }
+    }
+
+    fn choose_type(&mut self, ui: &mut Ui) {
+        ui.label("Type:");
+        let now = type_to_use(self.file_type, self.edit.clips()).name();
+        let (button, _) = MenuButton::from_button(menu_button(now)).ui(ui, |ui| {
+            for to in FileType::ALL {
+                let mut button = ui.button(to.name());
+                if to == FileType::WebM {
+                    button = button.on_hover_text("Takes much longer than the others");
+                }
+                if button.clicked() {
+                    ui.close();
+                    self.file_type = Some(to);
+                }
+            }
+        });
+        look::named(button, &format!("Type: {now}"));
+    }
+
+    fn start_export(&mut self) {
+        // Pauses.
+        self.seek(self.playhead);
+        self.ended = None;
+        let clips = self.edit.clips().to_vec();
+        let to = type_to_use(self.file_type, &clips);
+        let beside = clips[0].source.path.parent().map(Path::to_path_buf);
+        let folder = self.folder.clone().or(beside).unwrap_or_default();
+        let progress = Arc::new(Progress::default());
+        let (shared, wake) = (progress.clone(), self.wake.clone());
+        let thread = std::thread::spawn(move || {
+            let saved = export(&clips, to, &folder, &shared);
+            wake();
+            saved
+        });
+        self.export = Some(Export { progress, thread });
+    }
+
+    fn follow_export(&mut self, ctx: &egui::Context) {
+        let Some(export) = self.export.take_if(|export| export.thread.is_finished()) else {
+            if self.export.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        };
+        self.ended = Some(match export.thread.join() {
+            Ok(Ok(path)) => Ended::Saved(path),
+            Ok(Err(_)) if export.progress.is_cancelled() => Ended::Cancelled,
+            Ok(Err(reason)) => Ended::Failed(reason),
+            Err(_) => Ended::Failed("Something went wrong while exporting.".into()),
+        });
+    }
+
+    /// Lets a running export clean up its unfinished file.
+    fn close(&mut self) {
+        if let Some(export) = self.export.take() {
+            export.progress.cancel();
+            let _ = export.thread.join();
+        }
+    }
+
     fn trim(&mut self, clip: usize, end: End, to: f64, done: bool) {
         if done {
             if let Some(draft) = self.draft.take() {
@@ -775,6 +946,7 @@ impl App {
         });
         self.add(dropped);
         self.collect();
+        self.follow_export(ctx);
         self.contents.lanes.collect();
         self.show_new_pictures(ctx);
     }
@@ -793,6 +965,50 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.window(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let folder = self.folder.as_ref().map(|f| f.display().to_string());
+        storage.set_string(FOLDER_KEY, folder.unwrap_or_default());
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close();
+    }
+}
+
+/// The type of the first video, until the user picks one.
+fn type_to_use(picked: Option<FileType>, clips: &[Clip]) -> FileType {
+    let of_first = || clips.first().map(|clip| FileType::of(&clip.source.path));
+    picked.or_else(of_first).unwrap_or(FileType::Mp4)
+}
+
+/// A button that opens a menu.
+fn menu_button(text: &str) -> Button<'_> {
+    Button::new((text, Icon::Down.text(10.0))).min_size(vec2(0.0, look::HEIGHT))
+}
+
+fn show_in_folder(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn();
+}
+
+/// Leaves out the middle of a long path.
+fn short_path(path: &Path) -> String {
+    let parts: Vec<_> = path.components().collect();
+    match (path.ancestors().last(), path.file_name()) {
+        (Some(drive), Some(name)) => {
+            const LONGEST: usize = 24;
+            let mut name = name.to_string_lossy().into_owned();
+            if name.chars().count() > LONGEST {
+                name = name.chars().take(LONGEST - 1).collect::<String>() + "…";
+            }
+            let between = if parts.len() > 3 { "…\\" } else { "" };
+            format!("{}{between}{name}", drive.display())
+        }
+        _ => path.display().to_string(),
     }
 }
 
