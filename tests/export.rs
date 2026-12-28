@@ -18,6 +18,7 @@ fn whole(path: &Path) -> Clip {
         source,
         turns: 0,
         crop: None,
+        brightness: 0,
     }
 }
 
@@ -724,4 +725,75 @@ fn too_many_pieces_are_explained() {
     let message = result.unwrap_err();
     assert!(message.contains("too many pieces"), "{message}");
     assert_eq!(files(&folder), Vec::<PathBuf>::new());
+}
+
+/// Makes a video with four upright bars: black, dark grey, light grey and white.
+fn bars(name: &str, format: &str) -> PathBuf {
+    let bar = |grey: &str| format!("color=0x{}:s=160x360:r=30:d=2", grey.repeat(3));
+    let bars = ["00", "40", "A0", "FF"].map(bar);
+    let mut arguments = Vec::new();
+    for bar in &bars {
+        arguments.extend(["-f", "lavfi", "-i", bar]);
+    }
+    let filters = format!("hstack=4,scale={format}");
+    arguments.extend(["-filter_complex", &filters]);
+    arguments.extend(["-c:v", "libx264", "-crf", "10"]);
+    make(name, &arguments)
+}
+
+#[test]
+fn brightness_keeps_black_and_white() {
+    let kinds = [
+        ("usual", "out_range=tv,format=yuv420p"),
+        // As many phones record.
+        ("full", "out_range=pc,format=yuvj420p"),
+        ("fine", "out_range=tv,format=yuv420p10le"),
+    ];
+    for (kind, format) in kinds {
+        let mut clip = whole(&bars(&format!("bars-{kind}.mp4"), format));
+        let mut levels = |brightness| {
+            clip.brightness = brightness;
+            let saved = mp4(&format!("brightness_{kind}_{brightness}"), &[clip.clone()]);
+            [0.1, 0.37, 0.63, 0.9].map(|x| colour_at(&saved, 1.0, x, 0.5)[0])
+        };
+        let (dark, usual, bright) = (levels(-50), levels(0), levels(50));
+        println!("{kind}: {dark:?} {usual:?} {bright:?}");
+        for changed in [dark, bright] {
+            assert!(
+                changed[0].abs_diff(usual[0]) <= 2,
+                "{kind}: black {changed:?}"
+            );
+            assert!(
+                changed[3].abs_diff(usual[3]) <= 2,
+                "{kind}: white {changed:?}"
+            );
+        }
+        for grey in [1, 2] {
+            assert!(
+                bright[grey] > usual[grey] + 12,
+                "{kind}: {usual:?} {bright:?}"
+            );
+            assert!(dark[grey] + 12 < usual[grey], "{kind}: {usual:?} {dark:?}");
+        }
+    }
+}
+
+#[test]
+fn brightness_is_only_for_its_own_clip() {
+    for (kind, format) in [
+        ("usual", "out_range=tv,format=yuv420p"),
+        ("full", "out_range=pc,format=yuvj420p"),
+    ] {
+        let clip = whole(&bars(&format!("bars-{kind}.mp4"), format));
+        let mut bright = clip.clone();
+        bright.brightness = 50;
+        let clips = [clip.clone(), bright, clip];
+        let saved = mp4(&format!("brightness_mixed_{kind}"), &clips);
+        let levels = |time| [0.1, 0.37, 0.9].map(|x| colour_at(&saved, time, x, 0.5)[0]);
+        let (before, during, after) = (levels(1.0), levels(3.0), levels(5.0));
+        println!("{kind}: {before:?} {during:?} {after:?}");
+        assert!(near(before, [0, 64, 255], 3), "{kind}: {before:?}");
+        assert!(near(during, [0, 95, 255], 3), "{kind}: {during:?}");
+        assert!(near(after, before, 1), "{kind}: {after:?}");
+    }
 }

@@ -421,6 +421,7 @@ mod tests {
             end,
             turns: 0,
             crop: None,
+            brightness: 0,
         }
     }
 

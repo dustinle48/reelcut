@@ -30,6 +30,8 @@ pub struct Clip {
     /// Quarter turns clockwise.
     pub turns: u8,
     pub crop: Option<Crop>,
+    /// From -100 to 100. 0 leaves the picture as it is.
+    pub brightness: i8,
 }
 
 pub struct Spot {
@@ -87,7 +89,7 @@ impl Clip {
     }
 
     fn looks_like(&self, other: &Clip) -> bool {
-        self.turns == other.turns && self.crop == other.crop
+        self.turns == other.turns && self.crop == other.crop && self.brightness == other.brightness
     }
 }
 
@@ -185,6 +187,7 @@ impl Edit {
             source,
             turns: 0,
             crop: None,
+            brightness: 0,
         });
     }
 
@@ -336,6 +339,17 @@ impl Edit {
             width: crop.height,
             height: crop.width,
         });
+    }
+
+    /// `goes_on` is for a slider that is still being dragged: all of it is one
+    /// change to undo.
+    pub fn brighten(&mut self, clip: usize, brightness: i8, goes_on: bool) {
+        if self.clips[clip].brightness != brightness {
+            if !goes_on {
+                self.remember();
+            }
+            self.clips[clip].brightness = brightness;
+        }
     }
 
     pub fn crop(&mut self, clip: usize, crop: Option<Crop>) {
@@ -595,6 +609,34 @@ mod tests {
         }
         assert!(same(edit.clips()[0].crop.unwrap(), start));
         assert_eq!(edit.clips()[0].turns, 0);
+    }
+
+    #[test]
+    fn brightness_is_one_change_however_long_it_is_dragged() {
+        let mut edit = Edit::default();
+        edit.add(video("a", 640, 360));
+        for (n, brightness) in [5, 20, 35].into_iter().enumerate() {
+            edit.brighten(0, brightness, n > 0);
+        }
+        assert_eq!(edit.clips()[0].brightness, 35);
+        edit.brighten(0, 35, false);
+        edit.undo();
+        assert_eq!(edit.clips()[0].brightness, 0);
+        assert_eq!(edit.clips().len(), 1);
+    }
+
+    #[test]
+    fn pieces_keep_their_brightness() {
+        let mut edit = Edit::default();
+        edit.add(video("a", 640, 360));
+        edit.brighten(0, 30, false);
+        edit.split(5.0);
+        assert_eq!(edit.clips()[1].brightness, 30);
+        // Pieces that look different don't become one again.
+        edit.brighten(1, 60, false);
+        assert!(!edit.is_cut(0, End::Finish));
+        edit.undo();
+        assert!(edit.is_cut(0, End::Finish));
     }
 
     #[test]

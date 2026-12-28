@@ -149,9 +149,10 @@ pub fn pictures(clips: &[Clip], canvas: &Canvas) -> String {
         let turns = "transpose=clock,".repeat(clip.turns.into());
         let (x, y, w, h) = clip.crop_pixels();
         let (inside_w, inside_h) = canvas.size_inside(w, h);
+        let brighten = brighten(clip.brightness);
         format!(
             "[{n}:{}]fps={fps}/1000:start_time=0,scale={}:{},setsar=1,{turns}crop={w}:{h}:{x}:{y},\
-             scale={inside_w}:{inside_h},\
+             scale={inside_w}:{inside_h},{brighten}\
              pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,\
              tpad=stop=-1:stop_mode=clone,trim=end_frame={frames},setpts=PTS-STARTPTS,\
              format=yuv420p[v{n}];",
@@ -159,6 +160,17 @@ pub fn pictures(clips: &[Clip], canvas: &Canvas) -> String {
         )
     });
     join(parts.collect(), "v", clips.len(), "v=1:a=0")
+}
+
+/// Makes the tones between black and white lighter or darker. Black and white
+/// stay as they are, so nothing turns grey or is lost.
+fn brighten(brightness: i8) -> String {
+    if brightness == 0 {
+        return String::new();
+    }
+    let power = 2f64.powf(-brightness as f64 / 100.0);
+    // `gammaval` takes black to be 16 and white to be 235. Many phones use 0 to 255.
+    format!("scale=out_range=tv,format=yuv420p|yuv420p10le,lutyuv=y=gammaval({power:.4}),")
 }
 
 /// The filters that make the sound. The result is called `[a]`.
@@ -216,6 +228,7 @@ mod tests {
             end,
             turns: 0,
             crop: None,
+            brightness: 0,
         }
     }
 
