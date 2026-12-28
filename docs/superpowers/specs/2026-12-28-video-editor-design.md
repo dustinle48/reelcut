@@ -104,6 +104,7 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
 - Files go next to the first video, or in a folder the user picks, which is remembered, and are named `<first video>_edited.<type>` **(my call)**. If the name is taken, a number is added. Nothing is ever overwritten.
 - The type starts as that of the first video in the timeline, and follows it until the user picks another. M4V counts as MP4, and anything outside the five types starts as MP4 **(my call)**.
 - The file is written under a temporary name and renamed when complete. Cancelling or failing leaves nothing behind.
+- If parts of a video can't be read, the export still finishes, with the last good picture standing still there, and the window says which video it was **(my call)**. If a clip has no readable picture at all, nothing is saved.
 
 | Type | Picture | Sound **(all my call)** |
 |---|---|---|
@@ -126,6 +127,9 @@ Quality is fixed at a level where the loss can't be seen. Files can be larger th
 - The preview is small and at most 30 frames per second, and may skip pictures with 4K videos.
 - Only the first video and first sound track of a file are used.
 - Small pictures appear on the timeline first and waveforms after them. With many long videos that can take minutes; editing doesn't have to wait.
+- An edit can have a few hundred pieces. Beyond that the export says there are too many. Each piece takes some memory: 100 full-HD pieces needed 3.3 GB, and 4K ones need several times that.
+- Videos whose pictures come at uneven times are exported at their average speed, which can look less smooth.
+- If the app is killed during an export, a `.partial` file stays behind.
 - Not tried yet: videos from real phones, and playing the results on other devices than this computer.
 
 ## How we know it works

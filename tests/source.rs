@@ -118,3 +118,37 @@ fn missing_file() {
         .unwrap();
     assert!(message.contains("found") && is_plain(&message), "{message}");
 }
+
+/// Red for a time, with sound for another time.
+fn red(name: &str, picture: u32, sound: u32, more: &[&str]) -> Source {
+    let picture = format!("color=red:s=64x64:r=30:d={picture}");
+    let sound = format!("sine=440:r=48000:d={sound}");
+    let mut arguments = vec!["-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &sound];
+    arguments.extend(["-pix_fmt", "yuv420p"]);
+    arguments.extend(more);
+    Source::open(&make(name, &arguments)).unwrap()
+}
+
+#[test]
+fn the_length_is_that_of_the_picture() {
+    for name in ["longer-sound.mkv", "longer-sound.webm", "longer-sound.mp4"] {
+        let source = red(name, 3, 7, &[]);
+        assert!(
+            (source.seconds - 3.0).abs() < 0.05,
+            "{name}: {}",
+            source.seconds
+        );
+    }
+}
+
+#[test]
+fn a_length_that_is_not_written_down() {
+    let source = red("live.webm", 5, 5, &["-live", "1"]);
+    assert!((source.seconds - 5.0).abs() < 0.05, "{}", source.seconds);
+}
+
+#[test]
+fn a_picture_that_starts_late() {
+    let late = red("late.mp4", 4, 6, &["-filter:v", "setpts=PTS+1/TB"]);
+    assert!((late.seconds - 5.0).abs() < 0.05, "{}", late.seconds);
+}

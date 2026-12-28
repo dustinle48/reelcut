@@ -31,7 +31,15 @@ fn part(path: &Path, start: f64, end: f64) -> Clip {
 
 /// Exports to MP4 in a new folder.
 fn mp4(test: &str, clips: &[Clip]) -> PathBuf {
-    export(clips, FileType::Mp4, &folder(test), &Progress::default()).unwrap()
+    save(clips, FileType::Mp4, &folder(test))
+}
+
+/// Exports videos that nothing is wrong with.
+#[track_caller]
+fn save(clips: &[Clip], to: FileType, folder: &Path) -> PathBuf {
+    let saved = export(clips, to, folder, &Progress::default()).unwrap();
+    assert_eq!(saved.damaged, Vec::<String>::new());
+    saved.path
 }
 
 #[track_caller]
@@ -50,7 +58,7 @@ fn from_every_type(to: FileType, extension: &str, format: &str) {
     for from in ["mp4", "mov", "mkv", "webm", "avi"] {
         let video = clip(&format!("plain-4s.{from}"), &PLAIN, 4);
         let clips = [part(&video, 1.0, 3.0)];
-        let saved = export(&clips, to, &folder, &Progress::default()).unwrap();
+        let saved = save(&clips, to, &folder);
         assert_eq!(saved.extension().unwrap(), extension);
         let found = run(
             "ffprobe.exe",
@@ -277,7 +285,7 @@ fn odd_names() {
     let video = folder.join(format!("{name}.mp4"));
     std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
     let clips = [part(&video, 0.0, 1.0)];
-    let saved = export(&clips, FileType::Mkv, &folder, &Progress::default()).unwrap();
+    let saved = save(&clips, FileType::Mkv, &folder);
     assert_eq!(saved, folder.join(format!("{name}_edited.mkv")));
     assert_lasts(&saved, 1.0);
 }
@@ -317,7 +325,7 @@ fn looks_the_same() {
     );
     let folder = folder("looks_the_same");
     for to in FileType::ALL {
-        let saved = export(&[whole(&original)], to, &folder, &Progress::default()).unwrap();
+        let saved = save(&[whole(&original)], to, &folder);
         let likeness = run(
             "ffmpeg.exe",
             &[
@@ -356,9 +364,9 @@ fn never_overwrites() {
     std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
     let original = std::fs::read(&video).unwrap();
     let clips = [part(&video, 0.0, 1.0)];
-    let first = export(&clips, FileType::Mp4, &folder, &Progress::default()).unwrap();
+    let first = save(&clips, FileType::Mp4, &folder);
     let bytes = std::fs::read(&first).unwrap();
-    let second = export(&clips, FileType::Mp4, &folder, &Progress::default()).unwrap();
+    let second = save(&clips, FileType::Mp4, &folder);
     assert_eq!(first, folder.join("x_edited.mp4"));
     assert_eq!(second, folder.join("x_edited_2.mp4"));
     assert_eq!(std::fs::read(&first).unwrap(), bytes);
@@ -434,4 +442,286 @@ fn a_start_just_after_a_picture_keeps_it() {
         level.abs_diff((37.0 * 4.0 * 255.0 / 219.0) as u8) <= 2,
         "{level}"
     );
+}
+
+#[test]
+fn many_pieces_with_long_names() {
+    let folder = folder("many_pieces").join("a long name ".repeat(12).trim_end());
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("x.mp4");
+    std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
+    let saved = save(&vec![part(&video, 1.0, 1.1); 150], FileType::Mp4, &folder);
+    assert_lasts(&saved, 15.0);
+}
+
+/// Red until 2 s, then one green picture until 6 s, then blue. Like a recording
+/// of a screen on which nothing moves for a while.
+fn uneven(name: &str) -> PathBuf {
+    let colour = |colour: &str, seconds: f64| format!("color={colour}:s=160x90:r=10:d={seconds}");
+    make(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &colour("red", 2.0),
+            "-f",
+            "lavfi",
+            "-i",
+            &colour("lime", 0.1),
+            "-f",
+            "lavfi",
+            "-i",
+            &colour("blue", 2.0),
+            "-filter_complex",
+            "[0]settb=1/1000[a];[1]settb=1/1000,setpts=PTS+2/TB[b];\
+             [2]settb=1/1000,setpts=PTS+6/TB[c];[a][b][c]interleave=n=3[v]",
+            "-map",
+            "[v]",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+}
+
+#[test]
+fn a_cut_keeps_the_picture_that_was_showing() {
+    let clips = [part(&uneven("uneven.mp4"), 3.0, 7.0)];
+    let saved = mp4("a_cut_keeps_the_picture_that_was_showing", &clips);
+    for (seconds, colour) in [(0.0, GREEN), (2.7, GREEN), (3.3, BLUE), (3.8, BLUE)] {
+        assert_colour(&saved, seconds, (0.5, 0.5), colour);
+    }
+}
+
+/// The first channel, 48000 times per second.
+fn sound_of(video: &Path) -> Vec<f32> {
+    let bytes = run(
+        "ffmpeg.exe",
+        &[
+            "-loglevel",
+            "error",
+            "-i",
+            video.to_str().unwrap(),
+            "-map",
+            "0:a",
+            "-af",
+            "pan=mono|c0=c0",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "-",
+        ],
+    );
+    let samples = bytes.as_chunks().0.iter();
+    samples.map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+#[test]
+fn a_cut_keeps_sound_and_picture_together() {
+    for extension in ["mp4", "mkv", "webm", "avi"] {
+        // Silent until 3.5 s.
+        let video = make(
+            &format!("late-tone.{extension}"),
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=64x64:r=30:d=6",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=440:r=48000:d=6,volume=0:enable='lt(t,3.5)'",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+        );
+        let clips = [part(&video, 1.0, 2.0), part(&video, 3.0, 5.0)];
+        let saved = mp4(&format!("a_cut_keeps_sound_{extension}"), &clips);
+        let begins = |video: &Path| {
+            let sound = sound_of(video);
+            sound.iter().position(|s| s.abs() > 0.05).unwrap() as f64 / 48000.0
+        };
+        let (before, after) = (begins(&video), begins(&saved));
+        assert!(
+            (before - 2.0 - after).abs() < 0.01,
+            "{extension}: {before} to {after}"
+        );
+    }
+}
+
+#[test]
+fn mono_sound_stays_as_loud() {
+    let tone = |name: &str, channels: &str| {
+        make(
+            name,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=64x64:r=30:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=440:r=48000:d=2",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ac",
+                channels,
+            ],
+        )
+    };
+    let loudest = |video: &Path| sound_of(video).into_iter().fold(0.0, f32::max);
+    for (name, channels) in [("mono.mp4", "1"), ("stereo.mp4", "2")] {
+        let video = tone(name, channels);
+        let saved = mp4(&format!("as_loud_{name}"), &[whole(&video)]);
+        let (before, after) = (loudest(&video), loudest(&saved));
+        assert!(
+            (after / before - 1.0).abs() < 0.1,
+            "{name}: {before} to {after}"
+        );
+    }
+}
+
+#[test]
+fn chapters_are_left_out() {
+    let folder = folder("chapters_are_left_out");
+    let notes = folder.join("chapters.txt");
+    let chapter = |from: u32| {
+        format!(
+            "[CHAPTER]\nTIMEBASE=1/1\nSTART={from}\nEND={}\ntitle=x\n",
+            from + 1
+        )
+    };
+    let text = format!(";FFMETADATA1\n{}{}", chapter(0), chapter(2));
+    std::fs::write(&notes, text).unwrap();
+    let video = folder.join("x.mkv");
+    let plain = clip("plain-4s.mp4", &PLAIN, 4);
+    let [plain, notes, path] = [&plain, &notes, &video].map(|path| path.to_str().unwrap());
+    let copy = [
+        "-loglevel",
+        "error",
+        "-i",
+        plain,
+        "-i",
+        notes,
+        "-map_chapters",
+        "1",
+        "-c",
+        "copy",
+    ];
+    run("ffmpeg.exe", &[&copy[..], &[path]].concat());
+    let chapters = |video: &Path| {
+        let video = video.to_str().unwrap();
+        run(
+            "ffprobe.exe",
+            &["-v", "error", "-show_chapters", "-of", "csv", video],
+        )
+        .len()
+    };
+    assert!(chapters(&video) > 0);
+    for to in [FileType::Mp4, FileType::Mkv] {
+        assert_eq!(chapters(&save(&[part(&video, 0.0, 1.0)], to, &folder)), 0);
+    }
+}
+
+/// A video of 20 seconds of which only the first half is there.
+fn half(folder: &Path) -> PathBuf {
+    let whole = make(
+        "to-halve.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=30:d=20",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ],
+    );
+    let bytes = std::fs::read(whole).unwrap();
+    let half = folder.join("half.mp4");
+    std::fs::write(&half, &bytes[..bytes.len() / 2]).unwrap();
+    half
+}
+
+#[test]
+fn missing_footage_is_reported() {
+    let folder = folder("missing_footage_is_reported");
+    let half = half(&folder);
+    let good = clip("plain-4s.mp4", &PLAIN, 4);
+    let clips = [whole(&good), part(&half, 5.0, 20.0), part(&half, 1.0, 3.0)];
+    let saved = export(&clips, FileType::Mp4, &folder, &Progress::default()).unwrap();
+    assert_eq!(saved.damaged, ["half.mp4"]);
+    assert_lasts(&saved.path, 21.0);
+
+    // Without a single picture, the rest would no longer fit its sound.
+    let clips = [part(&half, 15.0, 18.0), whole(&good)];
+    let before = files(&folder);
+    let result = export(&clips, FileType::Mp4, &folder, &Progress::default());
+    let message = result.expect_err("nothing is saved");
+    assert!(message.contains("half.mp4"), "{message}");
+    assert_eq!(files(&folder), before);
+}
+
+#[test]
+fn unfinished_files_of_others_are_kept() {
+    let folder = folder("unfinished_files_of_others_are_kept");
+    let video = folder.join("x.mp4");
+    std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
+    let other = folder.join("x_edited.mp4.partial");
+    std::fs::write(&other, "mine").unwrap();
+    let saved = save(&[part(&video, 0.0, 1.0)], FileType::Mp4, &folder);
+    assert_eq!(saved, folder.join("x_edited_2.mp4"));
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+    assert_eq!(files(&folder).len(), 3);
+}
+
+/// In MKV and WebM, only the length of the longest part is written down.
+#[test]
+fn clips_at_the_end_of_a_video_with_longer_sound() {
+    let video = make(
+        "longer-sound.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x64:r=30:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=440:r=48000:d=7",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let end = whole(&video).end;
+    let clips = [
+        part(&video, end - 1.0, end),
+        whole(&clip("plain-4s.mp4", &PLAIN, 4)),
+    ];
+    let saved = mp4("clips_at_the_end", &clips);
+    assert_lasts(&saved, 5.0);
+    assert_colour(&saved, 0.9, (0.5, 0.5), RED);
+}
+
+#[test]
+fn too_many_pieces_are_explained() {
+    let folder = folder("too_many_pieces_are_explained");
+    let clips = vec![part(&clip("plain-4s.mp4", &PLAIN, 4), 1.0, 1.1); 2000];
+    let result = export(&clips, FileType::Mp4, &folder, &Progress::default());
+    let message = result.unwrap_err();
+    assert!(message.contains("too many pieces"), "{message}");
+    assert_eq!(files(&folder), Vec::<PathBuf>::new());
 }

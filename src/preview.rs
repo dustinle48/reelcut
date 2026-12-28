@@ -6,7 +6,7 @@ use crate::ffmpeg::{Running, ffmpeg};
 use crate::graph::{self, Canvas};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::{self, Read};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -21,17 +21,16 @@ pub struct Frame {
 /// Asks the window to draw itself again.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Makes the programs that turn clips into raw pictures.
-fn picture_command(clips: &[Clip], canvas: &Canvas) -> io::Result<Command> {
+/// Starts a program that turns clips into raw pictures.
+fn start_pictures(clips: &[Clip], canvas: &Canvas) -> io::Result<Running> {
     let mut command = ffmpeg()?;
     graph::add_inputs(&mut command, clips);
-    let filters = graph::pictures(clips, canvas);
     command
-        .args(["-filter_complex", &filters, "-map", "[v]"])
+        .args(["-map", "[v]"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    Ok(command)
+    graph::start(command, &graph::pictures(clips, canvas))
 }
 
 pub(crate) fn read_frame(from: &mut impl Read, canvas: &Canvas) -> io::Result<Frame> {
@@ -113,8 +112,7 @@ fn shoot(Shot { clip, at, canvas }: &Shot) -> Result<Frame, String> {
         ..clip.clone()
     };
     let make = || {
-        let mut command = picture_command(&[clip], canvas)?;
-        let mut running = Running(command.spawn()?);
+        let mut running = start_pictures(&[clip], canvas)?;
         read_frame(running.0.stdout.as_mut().expect("piped"), canvas)
     };
     make().map_err(|_| "This picture can't be shown. The video may have been moved.".into())
@@ -274,22 +272,19 @@ impl Player {
         let rate = speaker.as_ref().map(|speaker| speaker.config.sample_rate);
         let clock = Arc::new(Clock::new(from, total, rate));
 
-        let mut pictures = picture_command(&rest, &canvas)
-            .and_then(|mut command| command.spawn())
-            .map_err(|_| FAILED)?;
-        let output = pictures.stdout.take().expect("piped");
-        let mut programs = vec![Running(pictures)];
+        let mut pictures = start_pictures(&rest, &canvas).map_err(|_| FAILED)?;
+        let output = pictures.0.stdout.take().expect("piped");
+        let mut programs = vec![pictures];
         let (to_window, frames) = sync_channel(8);
         let shared = clock.clone();
         thread::spawn(move || send_frames(output, canvas, to_window, &shared, &wake));
 
         let mut stream = None;
         if let Some(speaker) = speaker {
-            let mut sound = sound_command(&rest, &canvas, speaker.config.sample_rate)
-                .and_then(|mut command| command.spawn())
-                .map_err(|_| FAILED)?;
-            let output = sound.stdout.take().expect("piped");
-            programs.push(Running(sound));
+            let sound = start_sound(&rest, &canvas, speaker.config.sample_rate);
+            let mut sound = sound.map_err(|_| FAILED)?;
+            let output = sound.0.stdout.take().expect("piped");
+            programs.push(sound);
             let (to_speaker, pairs) = sync_channel(32);
             thread::spawn(move || send_sound(output, to_speaker));
             stream = speaker.play(pairs, clock.clone());
@@ -354,17 +349,16 @@ fn send_frames(
     wake();
 }
 
-fn sound_command(clips: &[Clip], canvas: &Canvas, rate: u32) -> io::Result<Command> {
+fn start_sound(clips: &[Clip], canvas: &Canvas, rate: u32) -> io::Result<Running> {
     let mut command = ffmpeg()?;
     graph::add_inputs(&mut command, clips);
-    let filters = graph::sound(clips, canvas);
     command
-        .args(["-filter_complex", &filters, "-map", "[a]"])
+        .args(["-map", "[a]"])
         .args(["-ar", &rate.to_string(), "-ac", "2"])
         .args(["-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    Ok(command)
+    graph::start(command, &graph::sound(clips, canvas))
 }
 
 fn send_sound(mut from: ChildStdout, to: SyncSender<Vec<[f32; 2]>>) {
@@ -439,6 +433,7 @@ mod tests {
 
         let folder = folder("still_shows_the_spot");
         let saved = export(&[clip], FileType::Mp4, &folder, &Progress::default()).unwrap();
+        let saved = saved.path;
         for (x, y) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.95), (0.9, 0.95), (0.5, 0.8)] {
             let (seen, saved) = (colour(&frame, x, y), colour_at(&saved, 3.5, x, y));
             assert!(
@@ -457,6 +452,42 @@ mod tests {
         stills.ask(clip, 4.0, canvas);
         let frame = wait(|| stills.take()).unwrap();
         assert!(near(colour(&frame, 0.5, 0.5), [grey(3); 3], 12));
+    }
+
+    #[test]
+    fn still_at_the_end_of_a_video_with_longer_sound() {
+        let look = [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x64:r=30:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=440:r=48000:d=7",
+            "-pix_fmt",
+            "yuv420p",
+        ];
+        let video = make("longer-sound.mkv", &look);
+        let end = Source::open(&video).unwrap().seconds;
+        let clip = part(&video, 0.0, end);
+        let canvas = Canvas::of(std::slice::from_ref(&clip)).unwrap();
+        let stills = Stills::new(no_wake());
+        stills.ask(clip, end, canvas);
+        let frame = wait(|| stills.take()).unwrap();
+        assert!(near(colour(&frame, 0.5, 0.5), RED, 30));
+    }
+
+    #[test]
+    fn plays_many_pieces() {
+        let folder = folder("plays_many_pieces").join("a long name ".repeat(12).trim_end());
+        std::fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("x.mp4");
+        std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
+        let clips = vec![part(&video, 1.0, 1.1); 150];
+        let canvas = Canvas::of(&clips).unwrap().fit(64, 64, 30_000);
+        let mut player = Player::play(&clips, canvas, 0.0, no_wake(), None).unwrap();
+        wait(|| player.take());
     }
 
     #[test]

@@ -2,17 +2,13 @@
 //! both use this, so what is seen is what is saved.
 
 use crate::edit::Clip;
-use std::process::Command;
+use crate::ffmpeg::Running;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
 
 /// More pictures per second than this only make the file larger.
 const MOST_FPS: u32 = 60_000;
 const SAMPLE_RATE: u32 = 48_000;
-/// A clip must not miss its first picture because of rounding. Frame rates are
-/// rounded too, which adds up to some milliseconds in a long video. This is less
-/// than the time between two pictures.
-const EARLIER: f64 = 0.004;
-/// How much more of a clip is read than is shown, for the same reason.
-const LONGER: f64 = 0.1;
 
 /// The size and speed of the finished video.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,7 +83,12 @@ fn frames(clips: &[Clip], canvas: &Canvas) -> Vec<u32> {
 
 /// How long the finished video is.
 pub fn seconds(clips: &[Clip], canvas: &Canvas) -> f64 {
-    canvas.seconds(frames(clips, canvas).iter().sum())
+    canvas.seconds(frame_count(clips, canvas))
+}
+
+/// How many pictures the finished video has.
+pub fn frame_count(clips: &[Clip], canvas: &Canvas) -> u32 {
+    frames(clips, canvas).iter().sum()
 }
 
 /// What is left of the clips from a time on.
@@ -104,17 +105,39 @@ pub fn after(clips: &[Clip], time: f64) -> Vec<Clip> {
     rest.collect()
 }
 
+/// Adds the clips to a command, and says that `start` gives it the filters.
+///
+/// Reading begins some pictures before each clip, at times below 0, because the
+/// picture that shows at the start of a clip can be much older than that.
 pub fn add_inputs(command: &mut Command, clips: &[Clip]) {
+    // Windows limits how long a command is. Without the folder, a few hundred
+    // clips fit. Windows can't start programs in very deep folders, though.
+    let folder = clips.first().and_then(|clip| clip.source.path.parent());
+    let folder = folder.filter(|folder| folder.as_os_str().len() < 240);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     for clip in clips {
         // After the start of the last picture there is none left to show.
         let last = clip.source.seconds - 1000.0 / clip.source.fps as f64;
-        let start = (clip.start.min(last) - EARLIER).max(0.0);
-        let length = clip.end - start + LONGER;
+        let start = clip.start.min(last).max(0.0);
+        let path = &clip.source.path;
+        let short = folder.and_then(|folder| path.strip_prefix(folder).ok());
         command
-            .args(["-ss", &format!("{start:.6}"), "-t", &format!("{length:.6}")])
-            .arg("-i")
-            .arg(&clip.source.path);
+            .args(["-noaccurate_seek", "-ss", &format!("{start:.6}"), "-i"])
+            .arg(short.unwrap_or(path));
     }
+    command
+        .args(["-/filter_complex", "pipe:0"])
+        .stdin(Stdio::piped());
+}
+
+/// Starts a command made with `add_inputs`.
+pub fn start(mut command: Command, filters: &str) -> io::Result<Running> {
+    let mut running = Running(command.spawn()?);
+    let mut input = running.0.stdin.take().expect("piped");
+    input.write_all(filters.as_bytes())?;
+    Ok(running)
 }
 
 /// The filters that make the picture. The result is called `[v]`.
@@ -143,10 +166,18 @@ pub fn sound(clips: &[Clip], canvas: &Canvas) -> String {
     let parts = clips.iter().zip(frames(clips, canvas)).enumerate();
     let parts = parts.map(|(n, (clip, frames))| {
         let from = match clip.source.sound {
-            Some(sound) => format!(
-                "[{n}:{sound}]aresample={SAMPLE_RATE}:async=1:first_pts=0,\
-                 aformat=sample_fmts=fltp:channel_layouts=stereo,apad"
-            ),
+            Some(sound) => {
+                // Otherwise it would get quieter.
+                let both = if clip.source.mono {
+                    "pan=stereo|c0=c0|c1=c0,"
+                } else {
+                    ""
+                };
+                format!(
+                    "[{n}:{sound}]atrim=start=0,aresample={SAMPLE_RATE}:async=1:first_pts=0,\
+                     {both}aformat=sample_fmts=fltp:channel_layouts=stereo,apad"
+                )
+            }
             None => format!("anullsrc=r={SAMPLE_RATE}:cl=stereo,aformat=sample_fmts=fltp"),
         };
         let seconds = canvas.seconds(frames);
@@ -177,6 +208,7 @@ mod tests {
             seconds: 10.0,
             picture: 0,
             sound: None,
+            mono: false,
         };
         Clip {
             source: Arc::new(source),

@@ -360,6 +360,7 @@ mod tests {
             seconds: 10.0,
             picture: 0,
             sound: Some(1),
+            mono: false,
         })
     }
 

@@ -11,7 +11,7 @@ use eframe::egui::{
 use look::Icon;
 use picture::{Grip, Picture};
 use reelcut::edit::{Clip, Crop, Edit, End, INSIDE, SMALLEST};
-use reelcut::export::{FileType, export};
+use reelcut::export::{FileType, Saved, export};
 use reelcut::graph::Canvas;
 use reelcut::preview::{Player, Stills, Wake};
 use reelcut::progress::Progress;
@@ -62,7 +62,7 @@ struct Cropping {
 
 struct Export {
     progress: Arc<Progress>,
-    thread: JoinHandle<Result<PathBuf, String>>,
+    thread: JoinHandle<Result<Saved, String>>,
 }
 
 /// How the last export ended.
@@ -327,6 +327,10 @@ impl App {
                 })
             })
         };
+        // The end that is being dragged belongs to the clips as they are now.
+        if self.draft.is_some() {
+            return;
+        }
         let focused = ui.memory(|memory| memory.focused());
         if let Some(Cropping { clip, crop }) = &self.cropping {
             let (clip, mut crop) = (*clip, *crop);
@@ -357,7 +361,8 @@ impl App {
         if pressed(Modifiers::CTRL, Key::O) {
             self.pick_videos();
         }
-        if pressed(Modifiers::CTRL, Key::Z) {
+        // With Shift it means "redo" elsewhere, so it must not undo.
+        if pressed(Modifiers::CTRL, Key::Z) && !ui.input(|i| i.modifiers.shift) {
             self.undo();
         }
         let Some(spot) = self.edit.find(self.playhead) else {
@@ -892,7 +897,15 @@ impl App {
             return;
         };
         self.ended = Some(match export.thread.join() {
-            Ok(Ok(path)) => Ended::Saved(path),
+            Ok(Ok(saved)) => {
+                for name in saved.damaged {
+                    self.problems.push(format!(
+                        "Parts of “{name}” couldn't be read, so the picture may stand still \
+                         there. Check the new video before you delete the old one."
+                    ));
+                }
+                Ended::Saved(saved.path)
+            }
             Ok(Err(_)) if export.progress.is_cancelled() => Ended::Cancelled,
             Ok(Err(reason)) => Ended::Failed(reason),
             Err(_) => Ended::Failed("Something went wrong while exporting.".into()),
@@ -966,6 +979,8 @@ impl App {
         // What is being exported stays what is shown.
         if self.export.is_none() {
             self.add(dropped);
+        }
+        if self.export.is_none() && self.draft.is_none() {
             self.collect();
         }
         self.contents.lanes.collect();

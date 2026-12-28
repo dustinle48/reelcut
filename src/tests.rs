@@ -32,6 +32,7 @@ fn source(name: &str, seconds: f64) -> Source {
         seconds,
         picture: 0,
         sound: None,
+        mono: false,
     }
 }
 
@@ -915,4 +916,60 @@ fn picks_the_type_with_the_keyboard() {
     }
     user.find("Type: WebM");
     assert!(!user.has("AVI"), "the menu is closed");
+}
+
+#[test]
+fn keys_wait_while_an_end_is_dragged() {
+    for (key, modifiers) in [(Key::Z, Modifiers::CTRL), (Key::Delete, Modifiers::NONE)] {
+        let mut user = User::with(&["a", "b"]);
+        user.app.seek(15.0);
+        user.wait();
+        let (from, to) = (user.at(19.95), user.at(18.0));
+        user.hold(from, to);
+        user.key(modifiers, key);
+        user.does(vec![Event::PointerMoved(user.at(17.0))]);
+        user.does(vec![Event::PointerMoved(user.at(16.0))]);
+        user.button(user.at(16.0), false);
+        user.wait();
+        assert!(user.clips().starts_with("a0-10 b0-6"), "{}", user.clips());
+        user.press(Key::Delete);
+        assert_eq!(user.app.edit.clips().len(), 1);
+    }
+}
+
+#[test]
+fn a_video_that_arrives_during_a_drag_is_kept() {
+    let mut user = User::with(&["a", "b"]);
+    let to = user.at(18.0);
+    user.hold(user.at(19.95), to);
+    user.app.add([make_clip("plain-4s.mp4", &PLAIN, 4)]);
+    std::thread::sleep(Duration::from_millis(500));
+    user.button(to, false);
+    user.wait_until(|user| user.app.opening == 0);
+    assert_eq!(user.app.edit.clips().len(), 3);
+}
+
+/// That is "redo" elsewhere, so it must not take back even more.
+#[test]
+fn shift_does_not_undo() {
+    let mut user = User::with(&["a", "b"]);
+    user.key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+    assert_eq!(user.clips(), "a0-10 b0-10");
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(user.clips(), "a0-10");
+}
+
+#[test]
+fn says_when_a_video_was_damaged() {
+    let (mut user, _) = with_video("says_when_a_video_was_damaged", "x.mp4", 4);
+    let video = user.app.edit.clips()[0].source.path.clone();
+    let bytes = std::fs::read(&video).unwrap();
+    // The index of these files is at their end, so damage the middle.
+    let mut damaged = bytes.clone();
+    let third = bytes.len() / 3;
+    damaged[third..2 * third].fill(0);
+    std::fs::write(&video, damaged).unwrap();
+    user.click("Export");
+    user.wait_until(|user| user.has("Saved"));
+    user.find("Parts of “x.mp4” couldn't be read");
 }

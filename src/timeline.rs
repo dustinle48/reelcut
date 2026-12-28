@@ -708,6 +708,7 @@ mod tests {
             seconds: 1.0,
             picture: 0,
             sound: None,
+            mono: false,
         };
         let mut clip = Clip {
             source: Arc::new(source),

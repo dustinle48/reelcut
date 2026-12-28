@@ -15,6 +15,8 @@ pub struct Source {
     /// The numbers of the picture and the sound inside the file.
     pub picture: usize,
     pub sound: Option<usize>,
+    /// Whether the sound has only one channel.
+    pub mono: bool,
 }
 
 const NOT_A_VIDEO: &str = "This isn't a video the app can open.";
@@ -68,10 +70,18 @@ impl Source {
             (width, height)
         };
 
-        let seconds = number(&video["duration"])
-            .or_else(|| number(&facts["format"]["duration"]))
-            .filter(|seconds| *seconds > 0.0)?;
         let fps = ratio(&video["avg_frame_rate"], '/').unwrap_or(30.0);
+        // The time starts with whatever comes first in the file.
+        let begin = number(&facts["format"]["start_time"]).unwrap_or(0.0);
+        let end = match number(&video["duration"]) {
+            Some(length) => number(&video["start_time"]).unwrap_or(0.0) + length,
+            None => {
+                let whole = number(&facts["format"]["duration"]).unwrap_or(0.0);
+                last_picture_ends(&path, picture, begin + whole, 1.0 / fps)?
+            }
+        };
+        let seconds = Some(end - begin).filter(|seconds| *seconds > 0.0)?;
+        let sound = first("audio");
         Some(Source {
             path,
             width: width.round() as u32,
@@ -79,9 +89,36 @@ impl Source {
             fps: (fps * 1000.0).round() as u32,
             seconds,
             picture,
-            sound: first("audio"),
+            sound,
+            mono: sound.is_some_and(|sound| streams[sound]["channels"] == 1),
         })
     }
+}
+
+/// Finds the end of the picture by looking near the end of the file. MKV and WebM
+/// only note how long the longest part is, or nothing at all.
+fn last_picture_ends(path: &Path, picture: usize, end: f64, usual: f64) -> Option<f64> {
+    let look = |from: f64| {
+        let mut command = ffprobe().ok()?;
+        command.args(["-select_streams", &picture.to_string()]);
+        if from > 0.0 {
+            // From the last place before this where reading can start.
+            command.args(["-read_intervals", &format!("{from:.3}%")]);
+        }
+        command
+            .args(["-show_entries", "packet=pts_time,duration_time"])
+            .args(["-of", "json"])
+            .arg(path);
+        let facts: Value = serde_json::from_slice(&command.output().ok()?.stdout).ok()?;
+        let packets = facts["packets"].as_array()?.iter();
+        let ends = packets.filter_map(|packet| {
+            let length = number(&packet["duration_time"]).unwrap_or(usual);
+            Some(number(&packet["pts_time"])? + length)
+        });
+        ends.reduce(f64::max)
+    };
+    // About once in a hundred times, ffprobe 9.1 finds nothing after a jump.
+    look(end - 1.0).or_else(|| look(0.0))
 }
 
 /// Some numbers are given as text.

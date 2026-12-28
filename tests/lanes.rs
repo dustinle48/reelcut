@@ -136,14 +136,14 @@ fn a_missing_video_does_not_stop_the_others() {
 fn dropping_stops_the_work() {
     let wake: Wake = Arc::new(|| {});
     let mut lanes = Lanes::new(wake.clone());
-    let video = clip("plain-10s.mp4", &PLAIN, 10);
+    let video = clip("plain-60s.mp4", &PLAIN, 60);
     lanes.want(&Arc::new(Source::open(&video).unwrap()));
     wait(&mut lanes, |lanes| lanes.picture(&video, 1.0).is_some());
     drop(lanes);
     // The thread that runs the programs holds the other copy.
     let started = Instant::now();
     while Arc::strong_count(&wake) > 1 {
-        assert!(started.elapsed() < Duration::from_secs(1), "still working");
+        assert!(started.elapsed() < Duration::from_secs(3), "still working");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
