@@ -112,7 +112,7 @@ impl Edit {
         let mut begins = 0.0;
         for (n, clip) in self.clips.iter().enumerate() {
             let into = (time - begins).max(0.0);
-            if into < clip.seconds() || n + 1 == self.clips.len() {
+            if into < clip.seconds() - SAME || n + 1 == self.clips.len() {
                 let at = (clip.start + into).min(clip.end);
                 return Some(Spot { clip: n, at });
             }
@@ -460,6 +460,25 @@ mod tests {
         assert_eq!(text(&edit), "a0-10");
         edit.undo();
         assert_eq!(text(&edit), "", "only adding was a step");
+    }
+
+    /// Adding up lengths rounds them, which must not leave the playhead on the
+    /// earlier piece: "Delete" would then remove the wrong one.
+    #[test]
+    fn a_split_leaves_the_playhead_on_the_later_piece() {
+        for first in 1..60 {
+            for second in 4..200 {
+                let mut edit = edit("ab");
+                edit.cut_before(first as f64 / 30.0);
+                let time = second as f64 / 30.0;
+                let Some(time) = edit.split(time) else {
+                    continue;
+                };
+                assert_eq!(edit.find(time).unwrap().clip, 1, "{first}, {second}");
+                let time = edit.begins(2);
+                assert_eq!(edit.find(time).unwrap().clip, 2, "{first}, {second}");
+            }
+        }
     }
 
     #[test]
