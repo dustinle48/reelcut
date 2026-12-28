@@ -1,11 +1,17 @@
 //! The timeline: a ruler with the playhead, and the clips under it.
 
 use crate::look::{self, Colours};
+use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
-    CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    StrokeKind, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetText, pos2, vec2,
+    Align2, Color32, ColorImage, CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, Role,
+    Sense, Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, TextureHandle, TextureId,
+    TextureOptions, Ui, UiBuilder, WidgetInfo, WidgetText, pos2, vec2,
 };
 use reelcut::edit::{Clip, Edit, End};
+use reelcut::lanes::Lanes;
+use reelcut::preview::Wake;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const RULER: f32 = 32.0;
 const NAME: f32 = 24.0;
@@ -124,6 +130,19 @@ pub fn file_name(clip: &Clip) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// Where a corner of the clip's picture is in the picture of its source.
+/// Everything is in shares.
+fn part_of_source(clip: &Clip, (x, y): (f64, f64)) -> Pos2 {
+    let (mut x, mut y) = match clip.crop {
+        Some(crop) => (crop.x + x * crop.width, crop.y + y * crop.height),
+        None => (x, y),
+    };
+    for _ in 0..clip.turns {
+        (x, y) = (y, 1.0 - x);
+    }
+    pos2(x as f32, y as f32)
+}
+
 /// The clip end that is being dragged, and where it was before.
 #[derive(Clone, Copy)]
 struct Grip {
@@ -132,8 +151,36 @@ struct Grip {
     from: f64,
 }
 
-struct Lanes<'a> {
+/// What the clips show.
+pub struct Contents {
+    pub lanes: Lanes,
+    /// The small pictures as the graphics card has them, by video and number.
+    textures: HashMap<(PathBuf, usize), TextureHandle>,
+}
+
+impl Contents {
+    pub fn new(wake: Wake) -> Self {
+        Self {
+            lanes: Lanes::new(wake),
+            textures: HashMap::new(),
+        }
+    }
+
+    fn picture(&mut self, ui: &Ui, path: &Path, at: f64) -> Option<TextureId> {
+        let (number, frame) = self.lanes.picture(path, at)?;
+        let texture = self.textures.entry((path.into(), number));
+        let texture = texture.or_insert_with(|| {
+            let size = [frame.width as usize, frame.height as usize];
+            let image = ColorImage::from_rgb(size, &frame.rgb);
+            ui.load_texture("small picture", image, TextureOptions::LINEAR)
+        });
+        Some(texture.id())
+    }
+}
+
+struct Drawing<'a> {
     edit: &'a Edit,
+    contents: &'a mut Contents,
     view: View,
     tool: Tool,
     area: Rect,
@@ -145,7 +192,14 @@ struct Lanes<'a> {
 }
 
 /// Draws the timeline. The edit must have clips.
-pub fn show(ui: &mut Ui, edit: &Edit, view: &mut View, tool: Tool, playhead: f64) -> Option<Asked> {
+pub fn show(
+    ui: &mut Ui,
+    edit: &Edit,
+    contents: &mut Contents,
+    view: &mut View,
+    tool: Tool,
+    playhead: f64,
+) -> Option<Asked> {
     let (_, area) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
     // Half of the playhead can be outside.
@@ -174,8 +228,9 @@ pub fn show(ui: &mut Ui, edit: &Edit, view: &mut View, tool: Tool, playhead: f64
     }
     let top = area.top() + CLIPS;
     let bottom = top + NAME + PICTURES + SOUND;
-    let mut lanes = Lanes {
+    let mut drawing = Drawing {
         edit,
+        contents,
         view: drawn,
         tool,
         area,
@@ -183,22 +238,22 @@ pub fn show(ui: &mut Ui, edit: &Edit, view: &mut View, tool: Tool, playhead: f64
         razor: None,
         asked: None,
     };
-    lanes.ruler(&mut ui, view);
-    lanes.clips(&mut ui, playhead);
+    drawing.ruler(&mut ui, view);
+    drawing.clips(&mut ui, playhead);
     if tool == Tool::Selection {
         for clip in 0..edit.clips().len() {
-            lanes.ends(&mut ui, clip, trimming);
+            drawing.ends(&mut ui, clip, trimming);
         }
     }
-    lanes.playhead(&around, c, playhead);
-    let asked = lanes.asked;
+    drawing.playhead(&around, c, playhead);
+    let asked = drawing.asked;
     if view.seconds < total {
         scroll_bar(&mut ui, area, view, total);
     }
     asked
 }
 
-impl Lanes<'_> {
+impl Drawing<'_> {
     fn x(&self, time: f64) -> f32 {
         self.area.left() + self.view.x(time, self.area.width())
     }
@@ -331,15 +386,18 @@ impl Lanes<'_> {
         }
     }
 
-    fn clip(&self, ui: &Ui, n: usize, rect: Rect, is_current: bool) {
+    fn clip(&mut self, ui: &Ui, n: usize, rect: Rect, is_current: bool) {
         let clip = &self.edit.clips()[n];
         let c = look::colours(ui);
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, c.surface);
-        let lanes = rect.with_min_y(rect.top() + NAME);
-        painter.rect_filled(lanes, 0.0, c.button);
+        let pictures = rect.top() + NAME;
+        let sound = pictures + PICTURES;
+        painter.rect_filled(rect.with_min_y(pictures), 0.0, c.button);
         let line = Stroke::new(1.0, c.line);
-        painter.hline(rect.x_range(), lanes.top() + PICTURES, line);
+        self.pictures(ui, clip, rect.with_min_y(pictures).with_max_y(sound));
+        self.sound(ui, clip, rect.with_min_y(sound));
+        painter.hline(rect.x_range(), sound, line);
 
         // The name stays readable when the clip begins outside of the view.
         let left = rect.left().max(self.area.left()) + GRIP;
@@ -361,7 +419,7 @@ impl Lanes<'_> {
             (End::Start, rect.left(), 1.0),
             (End::Finish, rect.right(), -1.0),
         ] {
-            if self.edit.is_cut(n, end) {
+            if rect.width() > 2.0 * GRIP && self.edit.is_cut(n, end) {
                 // An arrow that points at what is missing.
                 let tip = pos2(edge + 3.0 * inwards, rect.top() + NAME / 2.0);
                 let back = tip.x + 6.0 * inwards;
@@ -375,6 +433,66 @@ impl Lanes<'_> {
             line
         };
         painter.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
+    }
+
+    fn pictures(&mut self, ui: &Ui, clip: &Clip, lane: Rect) {
+        let (_, _, width, height) = clip.crop_pixels();
+        let size = vec2(PICTURES * width as f32 / height as f32, PICTURES);
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let parts = corners.map(|corner| part_of_source(clip, corner));
+        // They are counted from the start of the clip, so they stay when scrolling.
+        let first = ((self.area.left() - lane.left()) / size.x).floor().max(0.0) as usize;
+        let seconds = clip.seconds() / lane.width() as f64;
+        let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+        for n in first.. {
+            let left = lane.left() + n as f32 * size.x;
+            if left >= lane.right().min(self.area.right()) {
+                break;
+            }
+            let place = Rect::from_min_size(pos2(left, lane.top()), size);
+            let at = clip.start + (place.center().x - lane.left()) as f64 * seconds;
+            let Some(texture) = self.contents.picture(ui, &clip.source.path, at) else {
+                break;
+            };
+            let mut mesh = Mesh::with_texture(texture);
+            let places = [
+                place.left_top(),
+                place.right_top(),
+                place.right_bottom(),
+                place.left_bottom(),
+            ];
+            for (pos, uv) in places.into_iter().zip(parts) {
+                let color = Color32::WHITE;
+                mesh.vertices.push(Vertex { pos, uv, color });
+            }
+            mesh.indices = vec![0, 1, 2, 0, 2, 3];
+            painter.add(mesh);
+        }
+    }
+
+    fn sound(&self, ui: &Ui, clip: &Clip, lane: Rect) {
+        let c = look::colours(ui);
+        let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+        let shown = lane.intersect(self.area);
+        if clip.source.sound.is_none() {
+            let font = TextStyle::Small.resolve(ui.style());
+            let place = pos2(shown.left() + GRIP, lane.center().y);
+            painter.text(place, Align2::LEFT_CENTER, "No sound", font, c.weak);
+            return;
+        }
+        let seconds = clip.seconds() / lane.width() as f64;
+        let time = |x: f32| clip.start + (x - lane.left()) as f64 * seconds;
+        let mut x = shown.left();
+        while x < shown.right() {
+            let lanes = &self.contents.lanes;
+            if let Some(loudness) = lanes.loudness(&clip.source.path, time(x), time(x + 1.0)) {
+                // Quiet sound would hardly show otherwise.
+                let half = (loudness.min(1.0).sqrt() * (SOUND / 2.0 - 3.0)).max(0.5);
+                let middle = lane.center().y;
+                painter.vline(x, middle - half..=middle + half, Stroke::new(1.0, c.weak));
+            }
+            x += 1.0;
+        }
     }
 
     /// Shows where a dragged clip would go, and asks for it when it is let go.
@@ -517,6 +635,41 @@ fn scroll_bar(ui: &mut Ui, area: Rect, view: &mut View, total: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reelcut::edit::Crop;
+    use reelcut::source::Source;
+    use std::sync::Arc;
+
+    #[test]
+    fn turned_and_cropped_pictures() {
+        let source = Source {
+            path: "a".into(),
+            width: 640,
+            height: 360,
+            fps: 30000,
+            seconds: 1.0,
+            picture: 0,
+            sound: None,
+        };
+        let mut clip = Clip {
+            source: Arc::new(source),
+            start: 0.0,
+            end: 1.0,
+            turns: 1,
+            crop: None,
+        };
+        // Turned clockwise, the bottom left corner comes to the top left.
+        assert_eq!(part_of_source(&clip, (0.0, 0.0)), pos2(0.0, 1.0));
+        assert_eq!(part_of_source(&clip, (1.0, 0.0)), pos2(0.0, 0.0));
+        clip.crop = Some(Crop {
+            x: 0.0,
+            y: 0.0,
+            width: 0.25,
+            height: 0.5,
+        });
+        assert_eq!(part_of_source(&clip, (1.0, 1.0)), pos2(0.5, 0.75));
+        clip.turns = 3;
+        assert_eq!(part_of_source(&clip, (0.0, 0.0)), pos2(1.0, 0.0));
+    }
 
     #[test]
     fn clock_shows_tenths() {

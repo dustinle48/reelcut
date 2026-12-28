@@ -34,7 +34,7 @@ fn picture_command(clips: &[Clip], canvas: &Canvas) -> io::Result<Command> {
     Ok(command)
 }
 
-fn read_frame(from: &mut impl Read, canvas: &Canvas) -> io::Result<Frame> {
+pub(crate) fn read_frame(from: &mut impl Read, canvas: &Canvas) -> io::Result<Frame> {
     let mut rgb = vec![0; canvas.width as usize * canvas.height as usize * 3];
     from.read_exact(&mut rgb)?;
     Ok(Frame {

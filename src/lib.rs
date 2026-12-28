@@ -4,6 +4,7 @@ pub mod edit;
 pub mod export;
 pub mod ffmpeg;
 pub mod graph;
+pub mod lanes;
 pub mod preview;
 pub mod progress;
 pub mod source;

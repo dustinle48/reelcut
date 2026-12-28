@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
-use timeline::{Asked, Tool, View, clock};
+use timeline::{Asked, Contents, Tool, View, clock};
 
 const NAME: &str = "Reelcut";
 
@@ -65,6 +65,7 @@ struct App {
     /// Seconds on the timeline.
     playhead: f64,
 
+    contents: Contents,
     picture: Picture,
     stills: Stills,
     /// The picture shown isn't the one at the playhead any more.
@@ -109,6 +110,7 @@ impl App {
             tool: Tool::Selection,
             view: View::fit(0.0),
             playhead: 0.0,
+            contents: Contents::new(wake.clone()),
             picture: Picture::default(),
             stills: Stills::new(wake.clone()),
             is_stale: false,
@@ -143,10 +145,14 @@ impl App {
         while let Ok((path, source)) = self.opened.try_recv() {
             self.opening -= 1;
             match source {
-                Ok(source) => self.change(|edit| {
-                    edit.add(Arc::new(source));
-                    None
-                }),
+                Ok(source) => {
+                    let source = Arc::new(source);
+                    self.contents.lanes.want(&source);
+                    self.change(|edit| {
+                        edit.add(source);
+                        None
+                    });
+                }
                 Err(reason) => {
                     let name = path.file_name().unwrap_or(path.as_os_str());
                     let name = name.to_string_lossy();
@@ -685,7 +691,14 @@ impl App {
                 }
             });
             let edit = self.draft.as_ref().unwrap_or(&self.edit);
-            timeline::show(ui, edit, &mut self.view, self.tool, self.playhead)
+            timeline::show(
+                ui,
+                edit,
+                &mut self.contents,
+                &mut self.view,
+                self.tool,
+                self.playhead,
+            )
         });
         let Some(asked) = asked.inner else { return };
         match asked {
@@ -762,6 +775,7 @@ impl App {
         });
         self.add(dropped);
         self.collect();
+        self.contents.lanes.collect();
         self.show_new_pictures(ctx);
     }
 }
