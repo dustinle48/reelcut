@@ -8,8 +8,8 @@ use eframe::egui::{
     self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Ui, Vec2, vec2,
 };
 use look::Icon;
-use picture::Picture;
-use reelcut::edit::{Edit, End, INSIDE};
+use picture::{Grip, Picture};
+use reelcut::edit::{Crop, Edit, End, INSIDE, SMALLEST};
 use reelcut::graph::Canvas;
 use reelcut::preview::{Player, Stills, Wake};
 use reelcut::source::Source;
@@ -39,12 +39,27 @@ fn main() -> eframe::Result {
     )
 }
 
+/// What is kept if nothing is cropped.
+const WHOLE: Crop = Crop {
+    x: 0.0,
+    y: 0.0,
+    width: 1.0,
+    height: 1.0,
+};
+
+/// The clip that is being cropped, and the box so far.
+struct Cropping {
+    clip: usize,
+    crop: Crop,
+}
+
 type Opened = (PathBuf, Result<Source, String>);
 
 struct App {
     edit: Edit,
     /// The edit as it would be if the clip end that is being dragged were let go.
     draft: Option<Edit>,
+    cropping: Option<Cropping>,
     tool: Tool,
     view: View,
     /// Seconds on the timeline.
@@ -90,6 +105,7 @@ impl App {
         Self {
             edit: Edit::default(),
             draft: None,
+            cropping: None,
             tool: Tool::Selection,
             view: View::fit(0.0),
             playhead: 0.0,
@@ -197,6 +213,44 @@ impl App {
         }
     }
 
+    fn rotate(&mut self) {
+        if let Some(spot) = self.edit.find(self.playhead) {
+            self.change(|edit| {
+                edit.rotate(spot.clip);
+                None
+            });
+        }
+    }
+
+    fn start_cropping(&mut self) {
+        if let Some(spot) = self.edit.find(self.playhead) {
+            let crop = self.edit.clips()[spot.clip].crop.unwrap_or(WHOLE);
+            let clip = spot.clip;
+            self.cropping = Some(Cropping { clip, crop });
+            // Pauses, and asks for the whole picture.
+            self.seek(self.playhead);
+        }
+    }
+
+    fn stop_cropping(&mut self, keep: bool) {
+        let Some(Cropping { clip, crop }) = self.cropping.take() else {
+            return;
+        };
+        self.change(|edit| {
+            if keep {
+                edit.crop(clip, Some(crop));
+            }
+            None
+        });
+    }
+
+    /// The smallest box, as shares of the picture.
+    fn least_crop(&self, clip: usize) -> (f64, f64) {
+        let (width, height) = self.edit.clips()[clip].turned_size();
+        let least = |side: u32| (SMALLEST as f64 / side as f64).min(1.0);
+        (least(width), least(height))
+    }
+
     /// Shows what has been made since the last time.
     fn show_new_pictures(&mut self, ctx: &egui::Context) {
         let still = self.stills.take();
@@ -233,6 +287,33 @@ impl App {
                 })
             })
         };
+        let focused = ui.memory(|memory| memory.focused());
+        if let Some(Cropping { clip, crop }) = &self.cropping {
+            let (clip, mut crop) = (*clip, *crop);
+            let (width, height) = self.edit.clips()[clip].turned_size();
+            let (width, height) = (1.0 / width as f64, 1.0 / height as f64);
+            for (key, modifiers) in arrows {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-width, 0.0),
+                    Key::ArrowRight => (width, 0.0),
+                    Key::ArrowUp => (0.0, -height),
+                    _ => (0.0, height),
+                };
+                let grip = if modifiers.shift {
+                    Grip::BottomRight
+                } else {
+                    Grip::Middle
+                };
+                crop = picture::drag(crop, grip, dx, dy, self.least_crop(clip));
+            }
+            self.cropping = Some(Cropping { clip, crop });
+            if pressed(Modifiers::NONE, Key::Escape) {
+                self.stop_cropping(false);
+            } else if pressed(Modifiers::NONE, Key::Enter) && focused.is_none() {
+                self.stop_cropping(true);
+            }
+            return;
+        }
         if pressed(Modifiers::CTRL, Key::O) {
             self.pick_videos();
         }
@@ -243,7 +324,6 @@ impl App {
             return;
         };
         let clip_id = timeline::clip_id(spot.clip);
-        let focused = ui.memory(|memory| memory.focused());
         let is_on_clip =
             (0..self.edit.clips().len()).any(|n| focused == Some(timeline::clip_id(n)));
         // On a button, it presses the button.
@@ -280,6 +360,9 @@ impl App {
                 self.at_playhead(change);
             }
         }
+        if pressed(Modifiers::NONE, Key::R) {
+            self.rotate();
+        }
         if pressed(Modifiers::NONE, Key::V) {
             self.tool = Tool::Selection;
         }
@@ -312,6 +395,13 @@ impl App {
 
     fn show(&mut self, ui: &mut Ui) {
         self.keys(ui);
+        if self.cropping.is_some() {
+            self.crop_bar(ui);
+            ui.add_space(12.0);
+            let room = ui.available_size() - vec2(0.0, 12.0);
+            self.preview(ui, room);
+            return;
+        }
         self.top(ui);
         self.show_problems(ui);
         if self.edit.clips().is_empty() {
@@ -345,7 +435,62 @@ impl App {
                 let videos = if self.opening == 1 { "video" } else { "videos" };
                 ui.weak(format!("Opening {} {videos}…", self.opening));
             }
+            if self.edit.clips().is_empty() {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = Button::new((Icon::Crop.text(12.0), "Crop"));
+                let button = look::named(ui.add(button), "Crop");
+                if button
+                    .on_hover_text("Keeps only a part of the picture")
+                    .clicked()
+                {
+                    self.start_cropping();
+                }
+                let button = Button::new((Icon::Rotate.text(12.0), "Rotate"));
+                let button = look::named(ui.add(button), "Rotate");
+                if button
+                    .on_hover_text("A quarter turn clockwise (R)")
+                    .clicked()
+                {
+                    self.rotate();
+                }
+            });
         });
+    }
+
+    /// Replaces everything else while a clip is cropped.
+    fn crop_bar(&mut self, ui: &mut Ui) {
+        let Some(Cropping { clip, crop }) = &mut self.cropping else {
+            return;
+        };
+        let mut clip = self.edit.clips()[*clip].clone();
+        clip.crop = Some(*crop);
+        let (_, _, width, height) = clip.crop_pixels();
+        let mut keep = None;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let done = ui.button(look::heavy("Done")).on_hover_text("Enter");
+                let cancel = ui.button("Cancel").on_hover_text("Esc");
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Keeps the whole picture")
+                    .clicked()
+                {
+                    *crop = WHOLE;
+                }
+                if done.clicked() || cancel.clicked() {
+                    keep = Some(done.clicked());
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label("Drag the box over what you want to keep.");
+                    ui.weak(format!("{width} × {height}"));
+                });
+            });
+        });
+        if let Some(keep) = keep {
+            self.stop_cropping(keep);
+        }
     }
 
     fn show_problems(&mut self, ui: &mut Ui) {
@@ -409,19 +554,30 @@ impl App {
 
     fn preview(&mut self, ui: &mut Ui, room: Vec2) {
         let edit = self.draft.as_ref().unwrap_or(&self.edit);
-        let Some(finished) = Canvas::of(edit.clips()) else {
+        let Some(spot) = edit.find(self.playhead) else {
             return;
         };
+        let mut clip = edit.clips()[spot.clip].clone();
+        let finished = if self.cropping.is_some() {
+            clip.crop = None;
+            Canvas::of(std::slice::from_ref(&clip))
+        } else {
+            Canvas::of(edit.clips())
+        };
+        let finished = finished.expect("there is a clip");
         let canvas = picture::canvas(finished, room, ui.pixels_per_point());
         if self.player.is_none() && (self.is_stale || self.canvas != Some(canvas)) {
-            if let Some(spot) = edit.find(self.playhead) {
-                let clip = edit.clips()[spot.clip].clone();
-                self.stills.ask(clip, spot.at, canvas);
-            }
+            self.stills.ask(clip, spot.at, canvas);
             self.canvas = Some(canvas);
             self.is_stale = false;
         }
-        self.picture.show(ui, room, canvas);
+        let place = self.picture.show(ui, room, canvas);
+        if let Some(clip) = self.cropping.as_ref().map(|cropping| cropping.clip) {
+            let least = self.least_crop(clip);
+            if let Some(cropping) = &mut self.cropping {
+                picture::crop_box(ui, place, &mut cropping.crop, least);
+            }
+        }
     }
 
     fn transport(&mut self, ui: &mut Ui) {
@@ -582,13 +738,16 @@ impl App {
         if Popup::is_any_open(ctx) {
             return;
         }
+        let is_cropping = self.cropping.is_some();
         input.events.retain(|event| match event {
             Event::Key {
-                key: key @ (Key::ArrowLeft | Key::ArrowRight),
+                key,
                 pressed: true,
                 modifiers,
                 ..
-            } => {
+            } if matches!(key, Key::ArrowLeft | Key::ArrowRight)
+                || is_cropping && matches!(key, Key::ArrowUp | Key::ArrowDown) =>
+            {
                 self.arrows.push((*key, *modifiers));
                 false
             }

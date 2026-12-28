@@ -48,6 +48,24 @@ impl Canvas {
         }
     }
 
+    /// The size of a picture that is made to fit in.
+    fn size_inside(&self, width: u32, height: u32) -> (u32, u32) {
+        let across = self.width as f64 / width as f64;
+        let down = self.height as f64 / height as f64;
+        let scale = across.min(down);
+        // Sizes are even, so a picture of the same shape can miss a line or two.
+        // Filling them stretches it too little to see.
+        let side = |side: u32, whole: u32| {
+            let side = (side as f64 * scale) as u32 & !1;
+            if whole - side <= 2 {
+                whole
+            } else {
+                side.max(2)
+            }
+        };
+        (side(width, self.width), side(height, self.height))
+    }
+
     fn seconds(&self, frames: u32) -> f64 {
         frames as f64 * 1000.0 / self.fps as f64
     }
@@ -107,9 +125,10 @@ pub fn pictures(clips: &[Clip], canvas: &Canvas) -> String {
         let source = &clip.source;
         let turns = "transpose=clock,".repeat(clip.turns.into());
         let (x, y, w, h) = clip.crop_pixels();
+        let (inside_w, inside_h) = canvas.size_inside(w, h);
         format!(
             "[{n}:{}]fps={fps}/1000:start_time=0,scale={}:{},setsar=1,{turns}crop={w}:{h}:{x}:{y},\
-             scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+             scale={inside_w}:{inside_h},\
              pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,\
              tpad=stop=-1:stop_mode=clone,trim=end_frame={frames},setpts=PTS-STARTPTS,\
              format=yuv420p[v{n}];",
@@ -192,6 +211,20 @@ mod tests {
             canvas(1080, 1920, 25_000).fit(960, 540, 30_000),
             canvas(302, 540, 25_000)
         );
+    }
+
+    #[test]
+    fn rounding_leaves_no_black_line() {
+        let canvas = |width, height| Canvas {
+            width,
+            height,
+            fps: 30_000,
+        };
+        assert_eq!(canvas(302, 170).size_inside(640, 360), (302, 170));
+        assert_eq!(canvas(640, 360).size_inside(640, 360), (640, 360));
+        assert_eq!(canvas(640, 360).size_inside(360, 640), (202, 360));
+        assert_eq!(canvas(640, 360).size_inside(320, 240), (480, 360));
+        assert_eq!(canvas(1920, 1080).size_inside(1920, 800), (1920, 800));
     }
 
     #[test]

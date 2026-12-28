@@ -491,3 +491,111 @@ fn a_file_that_cannot_be_opened_is_named() {
     user.click("Close");
     assert!(user.app.problems.is_empty());
 }
+
+#[test]
+fn rotates_with_button_and_key() {
+    let mut user = User::with(&["a", "b"]);
+    user.app.seek(15.0);
+    user.wait();
+    user.click("Rotate");
+    user.press(Key::R);
+    let turns = |user: &User| [0, 1].map(|n| user.app.edit.clips()[n].turns);
+    assert_eq!(turns(&user), [0, 2]);
+    user.assert_playhead(15.0);
+    user.click("Undo");
+    assert_eq!(turns(&user), [0, 1]);
+}
+
+fn crop_of(user: &User, clip: usize) -> Option<[f64; 4]> {
+    let crop = user.app.edit.clips()[clip].crop?;
+    let shares = [crop.x, crop.y, crop.width, crop.height];
+    Some(shares.map(|share| (share * 100.0).round() / 100.0))
+}
+
+#[test]
+fn crops_with_the_mouse() {
+    let mut user = User::with(&["a", "b"]);
+    user.app.seek(15.0);
+    user.wait();
+    user.click("Crop");
+    for hidden in ["Play", "Delete", "Undo", "Add videos", "a, clip"] {
+        let found = user
+            .things
+            .iter()
+            .any(|thing| thing.name.starts_with(hidden));
+        assert!(!found, "{hidden}");
+    }
+    let whole = user.find("Crop box").place;
+    let at = |x: f32, y: f32| whole.min + whole.size() * vec2(x, y);
+    // The left edge, and then a corner from a little outside of the box.
+    user.drag(at(0.0, 0.5), at(0.5, 0.7));
+    user.drag(
+        at(1.0, 1.0) + vec2(10.0, 10.0),
+        at(0.9, 0.8) + vec2(10.0, 10.0),
+    );
+    user.drag(at(0.7, 0.4), at(0.6, 0.5));
+    assert_eq!(crop_of(&user, 1), None, "not changed before Done");
+    user.click("Done");
+    assert_eq!(crop_of(&user, 1), Some([0.4, 0.1, 0.4, 0.8]));
+    assert_eq!(crop_of(&user, 0), None);
+    user.assert_playhead(15.0);
+
+    user.click("Crop");
+    user.click("Reset");
+    user.click("Cancel");
+    assert_eq!(crop_of(&user, 1), Some([0.4, 0.1, 0.4, 0.8]));
+    user.click("Crop");
+    user.click("Reset");
+    user.click("Done");
+    assert_eq!(crop_of(&user, 1), None);
+    user.click("Undo");
+    assert_eq!(crop_of(&user, 1), Some([0.4, 0.1, 0.4, 0.8]));
+    user.click("Undo");
+    assert_eq!(crop_of(&user, 1), None);
+}
+
+#[test]
+fn crops_with_the_keyboard() {
+    let mut user = User::with(&["a"]);
+    user.click("Crop");
+    // The video has 640 by 360 pixels.
+    for _ in 0..64 {
+        user.key(Modifiers::SHIFT, Key::ArrowLeft);
+    }
+    for _ in 0..36 {
+        user.key(Modifiers::SHIFT, Key::ArrowUp);
+    }
+    for _ in 0..32 {
+        user.press(Key::ArrowRight);
+    }
+    for _ in 0..18 {
+        user.press(Key::ArrowDown);
+    }
+    user.press(Key::Enter);
+    assert_eq!(crop_of(&user, 0), Some([0.05, 0.05, 0.9, 0.9]));
+    user.assert_playhead(0.0);
+
+    user.click("Crop");
+    user.press(Key::ArrowLeft);
+    user.press(Key::Delete);
+    user.press(Key::Escape);
+    assert_eq!(crop_of(&user, 0), Some([0.05, 0.05, 0.9, 0.9]));
+    assert_eq!(user.clips(), "a0-10");
+    user.find("Play");
+}
+
+#[test]
+fn enter_on_a_button_presses_only_that() {
+    let mut user = User::with(&["a"]);
+    user.click("Crop");
+    user.key(Modifiers::SHIFT, Key::ArrowLeft);
+    while !{
+        let focused = user.ctx.memory(|memory| memory.focused());
+        focused.is_some_and(|id| id.accesskit_id() == user.find("Cancel").id)
+    } {
+        user.press(Key::Tab);
+    }
+    user.press(Key::Enter);
+    assert_eq!(crop_of(&user, 0), None);
+    user.find("Play");
+}

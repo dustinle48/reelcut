@@ -150,12 +150,14 @@ pub fn apply(ctx: &Context) {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Add,
+    Crop,
     Next,
     Pause,
     Play,
     Previous,
     Razor,
     Remove,
+    Rotate,
     Selection,
     Undo,
     Video,
@@ -168,12 +170,14 @@ impl Icon {
     pub fn text(self, size: f32) -> RichText {
         let glyph = match self {
             Icon::Add => "\u{E710}",
+            Icon::Crop => "\u{E7A8}",
             Icon::Next => "\u{E76C}",
             Icon::Pause => "\u{E769}",
             Icon::Play => "\u{E768}",
             Icon::Previous => "\u{E76B}",
             Icon::Razor => "\u{E8C6}",
             Icon::Remove => "\u{E711}",
+            Icon::Rotate => "\u{E7AD}",
             Icon::Selection => "\u{E8B0}",
             Icon::Undo => "\u{E7A7}",
             Icon::Video => "\u{E714}",
