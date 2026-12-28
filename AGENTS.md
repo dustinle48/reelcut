@@ -34,6 +34,8 @@ Run all tests before calling a change done. Clippy gives no warnings; keep it th
 
 To use the app elsewhere, copy `reelcut.exe` together with the folder `ffmpeg`.
 
+To publish a download, set the version in `Cargo.toml`, commit, then push a tag such as `v0.1.0`. `.github/workflows/release.yml` builds it on GitHub and adds the ZIP to the releases. Never upload an exe built on someone's computer: it contains their user name.
+
 ## Build setup
 
 The project builds without Microsoft's C++ build tools, as Reelmend does: toolchain `stable-x86_64-pc-windows-gnu` with Rust's own linker and a small replacement for `dlltool`.
