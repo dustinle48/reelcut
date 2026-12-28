@@ -340,6 +340,64 @@ fn changes_the_volume_with_the_keyboard() {
     user.assert_playhead(1.0 / 30.0);
 }
 
+fn brightness(user: &User) -> Vec<i8> {
+    let clips = user.app.edit.clips().iter();
+    clips.map(|clip| clip.brightness).collect()
+}
+
+#[test]
+fn brightens_the_clip_at_the_playhead() {
+    let mut user = User::with(&["a", "b"]);
+    user.size = vec2(760.0, 560.0);
+    user.app.seek(12.0);
+    user.wait();
+    let slider = user.find("Brightness").place;
+    let undo = user.find("Undo").place;
+    assert!(slider.height() >= 32.0 && slider.left() > undo.right() + 80.0);
+    user.app.is_stale = false;
+    user.drag(slider.center(), slider.right_center());
+    assert_eq!(brightness(&user), [0, 100]);
+    user.assert_playhead(12.0);
+    // However long the drag was, it is one change.
+    user.click("Undo");
+    assert_eq!(brightness(&user), [0, 0]);
+    assert_eq!(user.clips(), "a0-10 b0-10");
+
+    user.drag(slider.center(), slider.left_center());
+    user.drag(slider.left_center(), slider.right_center());
+    assert_eq!(brightness(&user), [0, 100]);
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(brightness(&user), [0, -100], "two drags are two changes");
+    user.app.seek(2.0);
+    user.wait();
+    user.drag(slider.center(), slider.right_center());
+    assert_eq!(brightness(&user), [100, -100]);
+}
+
+#[test]
+fn brightens_with_the_keyboard() {
+    let mut user = User::with(&["a"]);
+    let slider = user.find("Brightness").id;
+    for _ in 0..30 {
+        user.press(Key::Tab);
+        let focused = user.ctx.memory(|memory| memory.focused());
+        if focused.map(|id| id.accesskit_id()) == Some(slider) {
+            break;
+        }
+    }
+    user.press(Key::ArrowRight);
+    user.press(Key::ArrowRight);
+    assert_eq!(brightness(&user), [10]);
+    user.assert_playhead(0.0);
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(brightness(&user), [0]);
+    // What follows an undo can be undone too.
+    user.press(Key::ArrowLeft);
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(brightness(&user), [0]);
+    assert_eq!(user.clips(), "a0-10");
+}
+
 #[test]
 fn focus_follows_a_moved_clip() {
     let mut user = User::with(&["a", "b"]);
@@ -918,6 +976,7 @@ fn everything_can_be_reached_with_tab() {
     for name in [
         "Add videos",
         "Undo",
+        "Brightness",
         "Rotate",
         "Crop",
         "Back one picture",

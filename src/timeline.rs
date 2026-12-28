@@ -716,6 +716,7 @@ mod tests {
             end: 1.0,
             turns: 1,
             crop: None,
+            brightness: 0,
         };
         // Turned clockwise, the bottom left corner comes to the top left.
         assert_eq!(part_of_source(&clip, (0.0, 0.0)), pos2(0.0, 1.0));

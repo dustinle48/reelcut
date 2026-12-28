@@ -81,6 +81,8 @@ struct App {
     /// The edit as it would be if the clip end that is being dragged were let go.
     draft: Option<Edit>,
     cropping: Option<Cropping>,
+    /// The clip whose brightness is being changed, until the slider is left.
+    brightening: Option<usize>,
     tool: Tool,
     view: View,
     /// Seconds on the timeline.
@@ -98,8 +100,9 @@ struct App {
     volume: Volume,
     /// The volume to go back to after muting.
     loud: u8,
-    /// The slider, once it was drawn.
+    /// The sliders, once they were drawn.
     volume_id: Option<Id>,
+    brightness_id: Option<Id>,
     wake: Wake,
 
     /// Where exports go. `None`: next to the first video.
@@ -141,6 +144,7 @@ impl App {
             edit: Edit::default(),
             draft: None,
             cropping: None,
+            brightening: None,
             tool: Tool::Selection,
             view: View::fit(0.0),
             playhead: 0.0,
@@ -153,6 +157,7 @@ impl App {
             volume: Arc::new(AtomicU8::new(100)),
             loud: 100,
             volume_id: None,
+            brightness_id: None,
             wake,
             folder: None,
             file_type: None,
@@ -210,6 +215,7 @@ impl App {
     fn change(&mut self, change: impl FnOnce(&mut Edit) -> Option<f64>) {
         self.player = None;
         self.ended = None;
+        self.brightening = None;
         let shows_all = self.view.seconds >= self.edit.seconds();
         let playhead = change(&mut self.edit);
         if shows_all {
@@ -272,6 +278,33 @@ impl App {
                 None
             });
         }
+    }
+
+    fn brightness(&mut self, ui: &mut Ui) {
+        let Some(clip) = self.edit.find(self.playhead).map(|spot| spot.clip) else {
+            return;
+        };
+        let mut brightness = self.edit.clips()[clip].brightness;
+        let slider = Slider::new(&mut brightness, -100..=100).step_by(5.0);
+        let slider = look::slider(ui, slider);
+        slider.widget_info(|| WidgetInfo::slider(ui.is_enabled(), brightness as f64, "Brightness"));
+        self.brightness_id = Some(slider.id);
+        if slider.changed() {
+            let goes_on = self.brightening == Some(clip);
+            self.change(|edit| {
+                edit.brighten(clip, brightness, goes_on);
+                None
+            });
+            self.brightening = Some(clip);
+        }
+        if !slider.dragged() && !slider.has_focus() {
+            self.brightening = None;
+        }
+        slider.on_hover_text("Makes this clip lighter or darker, also in the saved video");
+        ui.label(match brightness {
+            0 => "Brightness".into(),
+            _ => format!("Brightness {brightness:+}"),
+        });
     }
 
     fn start_cropping(&mut self) {
@@ -517,6 +550,7 @@ impl App {
                 {
                     self.rotate();
                 }
+                self.brightness(ui);
             });
         });
     }
@@ -983,10 +1017,12 @@ impl App {
     }
 
     /// egui moves the focus with the arrow keys. Here they move the playhead,
-    /// except in menus and on the volume.
+    /// except in menus and on the sliders.
     fn take_arrows(&mut self, ctx: &egui::Context, input: &mut RawInput) {
         let focused = ctx.memory(|memory| memory.focused());
-        if Popup::is_any_open(ctx) || focused.is_some() && focused == self.volume_id {
+        let is_on_slider =
+            focused.is_some() && [self.volume_id, self.brightness_id].contains(&focused);
+        if Popup::is_any_open(ctx) || is_on_slider {
             return;
         }
         let is_cropping = self.cropping.is_some();
