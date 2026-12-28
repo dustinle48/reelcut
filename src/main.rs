@@ -32,6 +32,8 @@ use timeline::{Asked, Contents, Tool, View, clock};
 
 const NAME: &str = "Reelcut";
 const FOLDER_KEY: &str = "folder";
+/// Stored once the theme is the one the user wants.
+const THEME_KEY: &str = "theme";
 
 fn main() -> eframe::Result {
     let logo = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"));
@@ -51,6 +53,10 @@ fn main() -> eframe::Result {
             let folder = cc.storage.and_then(|s| s.get_string(FOLDER_KEY));
             app.folder = folder.filter(|f| !f.is_empty()).map(PathBuf::from);
             app.keys = cc.storage.map(Keys::load).unwrap_or_default();
+            // Dark at first, because dark surroundings suit videos best.
+            if cc.storage.is_none_or(|s| s.get_string(THEME_KEY).is_none()) {
+                cc.egui_ctx.set_theme(egui::Theme::Dark);
+            }
             app.add(std::env::args_os().skip(1).map(PathBuf::from));
             if app.is_installed {
                 app.look_for_update();
@@ -141,6 +147,8 @@ struct App {
     /// What came of looking, unless there is an update.
     looked: String,
     updating: Option<Updating>,
+    /// How far the lights are down.
+    lights: f32,
     keys: Keys,
     /// While the settings are shown.
     settings: Option<Settings>,
@@ -198,6 +206,7 @@ impl App {
             looking: None,
             looked: String::new(),
             updating: None,
+            lights: 0.0,
             keys: Keys::default(),
             settings: None,
             arrows: Vec::new(),
@@ -318,6 +327,11 @@ impl App {
             return;
         };
         let mut brightness = self.edit.clips()[clip].brightness;
+        ui.label(match brightness {
+            0 => "Brightness".into(),
+            _ => format!("Brightness {brightness:+}"),
+        });
+        ui.spacing_mut().slider_width = ui.available_width();
         let slider = Slider::new(&mut brightness, -100..=100).step_by(5.0);
         let slider = look::slider(ui, slider);
         slider.widget_info(|| WidgetInfo::slider(ui.is_enabled(), brightness as f64, "Brightness"));
@@ -334,10 +348,6 @@ impl App {
             self.brightening = None;
         }
         slider.on_hover_text("Makes this clip lighter or darker, also in the saved video");
-        ui.label(match brightness {
-            0 => "Brightness".into(),
-            _ => format!("Brightness {brightness:+}"),
-        });
     }
 
     fn start_cropping(&mut self) {
@@ -496,10 +506,13 @@ impl App {
 
     fn window(&mut self, ui: &mut Ui) {
         let window = ui.max_rect();
-        let ground = egui::Frame::new().fill(look::colours(ui).ground);
+        self.lights = look::lights(ui, self.player.is_some());
         egui::CentralPanel::default()
-            .frame(ground.inner_margin(Margin::same(16)))
-            .show(ui, |ui| self.show(ui));
+            .frame(look::ground(ui, self.lights))
+            .show(ui, |ui| {
+                look::dim_buttons(ui, self.lights);
+                self.show(ui);
+            });
         if self.export.is_none() && ui.input(|i| !i.raw.hovered_files.is_empty()) {
             show_drop(ui, window);
         }
@@ -515,49 +528,79 @@ impl App {
             return;
         }
         self.keys(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
         if self.cropping.is_some() {
             self.crop_bar(ui);
-            ui.add_space(12.0);
-            let room = ui.available_size() - vec2(0.0, 12.0);
-            self.preview(ui, room);
+            // Room around the picture for dragging its edges.
+            let around = egui::Frame::new().fill(look::SCREEN);
+            around.inner_margin(look::MARGIN).show(ui, |ui| {
+                let room = ui.available_size();
+                self.preview(ui, room);
+            });
             return;
         }
-        let is_free = self.export.is_none();
-        ui.add_enabled_ui(is_free, |ui| {
-            self.top(ui);
-            self.show_update(ui);
-        });
-        self.show_problems(ui);
+        look::bar(ui, self.lights, |ui| self.top(ui));
         if self.edit.clips().is_empty() {
             self.drop_area(ui);
             return;
         }
-        ui.add_space(4.0);
-        let gaps = ui.spacing().item_spacing.y * 6.0 + 16.0 + timeline::BELOW;
-        let below = look::HEIGHT * 3.0 + timeline::HEIGHT + look::MAIN_HEIGHT + gaps;
-        let room = vec2(ui.available_width(), ui.available_height() - below);
-        self.preview(ui, room);
+        let inside = egui::Frame::new().inner_margin(look::MARGIN);
+        inside.show(ui, |ui| self.editor(ui));
+    }
+
+    fn editor(&mut self, ui: &mut Ui) {
+        const PANEL: f32 = 204.0;
+        const GAP: f32 = 12.0;
+        let is_free = self.export.is_none();
+        ui.spacing_mut().item_spacing.y = GAP;
+        if self.updating.is_some() {
+            ui.add_enabled_ui(is_free, |ui| self.show_update(ui));
+        }
+        self.show_problems(ui);
+        self.show_ended(ui);
+        let below = look::HEIGHT + timeline::HEIGHT + timeline::BELOW + 2.0 * GAP;
+        let height = ui.available_height() - below;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let width = ui.available_width() - PANEL - GAP;
+            ui.allocate_ui(vec2(width, height), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    let room = vec2(width, height - look::HEIGHT - 8.0);
+                    self.preview(ui, room);
+                    ui.add_enabled_ui(is_free, |ui| self.transport(ui));
+                });
+            });
+            let panel = look::panel(ui, self.lights);
+            panel.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                let inside = vec2(PANEL, height) - panel.inner_margin.sum();
+                ui.set_min_size(inside);
+                ui.set_max_size(inside);
+                let area = egui::ScrollArea::vertical().auto_shrink(false);
+                area.show(ui, |ui| ui.vertical(|ui| self.beside(ui)));
+            });
+        });
         ui.add_enabled_ui(is_free, |ui| {
-            self.transport(ui);
-            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = GAP;
             self.cutting(ui);
             self.timeline(ui);
         });
-        ui.add_space(timeline::BELOW);
-        self.export_bar(ui);
     }
 
+    /// What is in the bar: adding on the left, exporting on the right.
     fn top(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        let is_wide = ui.available_width() > 860.0;
+        if is_wide {
+            ui.label(look::heavy("Reelcut").size(20.0));
+            ui.add_space(12.0);
+        }
+        let is_free = self.export.is_none();
+        ui.add_enabled_ui(is_free, |ui| {
             let button = Button::new((Icon::Add.text(12.0), "Add videos"));
             let button = look::named(ui.add(button), "Add videos");
-            if button
-                .on_hover_text(format!(
-                    "{}, or drop them here",
-                    self.keys.text(Action::AddVideos)
-                ))
-                .clicked()
-            {
+            let hint = format!("{}, or drop them here", self.keys.text(Action::AddVideos));
+            if button.on_hover_text(hint).clicked() {
                 self.pick_videos();
             }
             let button = Button::new((Icon::Undo.text(12.0), "Undo"));
@@ -565,41 +608,119 @@ impl App {
             if button.on_hover_text(self.keys.text(Action::Undo)).clicked() {
                 self.undo();
             }
-            if self.opening > 0 {
-                let videos = if self.opening == 1 { "video" } else { "videos" };
-                ui.weak(format!("Opening {} {videos}…", self.opening));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if self.export.is_some() {
+                self.exporting(ui);
+                return;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if look::icon_button(ui, Icon::Settings, "Settings").clicked() {
-                    // Pauses.
-                    self.seek(self.playhead);
-                    self.settings = Some(Settings::default());
-                }
-                if self.edit.clips().is_empty() {
-                    return;
-                }
-                let button = Button::new((Icon::Crop.text(12.0), "Crop"));
-                let button = look::named(ui.add(button), "Crop");
-                if button
-                    .on_hover_text("Keeps only a part of the picture")
-                    .clicked()
-                {
-                    self.start_cropping();
-                }
+            if look::icon_button(ui, Icon::Settings, "Settings").clicked() {
+                // Pauses.
+                self.seek(self.playhead);
+                self.settings = Some(Settings::default());
+            }
+            if self.edit.clips().is_empty() {
+                return;
+            }
+            if look::primary_button(ui, "Export").clicked() {
+                self.start_export();
+            }
+            self.choose_type(ui);
+            self.save_to(ui, if is_wide { 24 } else { 12 });
+        });
+    }
+
+    fn exporting(&mut self, ui: &mut Ui) {
+        let Some(export) = &self.export else { return };
+        let share = export.progress.share();
+        if ui.button("Cancel").clicked() {
+            export.progress.cancel();
+        }
+        let width = (ui.available_width() - 120.0).min(320.0);
+        let bar = egui::ProgressBar::new(share).fill(look::colours(ui).main);
+        ui.add(bar.desired_width(width).desired_height(8.0));
+        ui.label(format!("Exporting… {} %", (share * 100.0) as u32));
+    }
+
+    /// The panel beside the picture: what can be done to its clip.
+    fn beside(&mut self, ui: &mut Ui) {
+        let spot = self.edit.find(self.playhead);
+        let clip = spot.map(|spot| &self.edit.clips()[spot.clip]);
+        let title = vec2(ui.available_width(), 22.0);
+        ui.allocate_ui_with_layout(title, Layout::left_to_right(Align::Center), |ui| {
+            ui.label(look::heavy("This clip").size(16.0));
+            if let Some(clip) = clip {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak(format!("{} long", clock(clip.seconds())));
+                });
+            }
+        });
+        if let Some(clip) = clip {
+            ui.add(egui::Label::new(timeline::file_name(clip)).truncate());
+        }
+        ui.add_space(6.0);
+        ui.add_enabled_ui(self.export.is_none(), |ui| {
+            self.brightness(ui);
+            ui.columns(2, |columns| {
+                let whole = |ui: &Ui| vec2(ui.available_width(), look::HEIGHT);
+                let ui = &mut columns[0];
                 let button = Button::new((Icon::Rotate.text(12.0), "Rotate"));
-                let button = look::named(ui.add(button), "Rotate");
-                if button
-                    .on_hover_text(format!(
-                        "A quarter turn clockwise ({})",
-                        self.keys.text(Action::Rotate)
-                    ))
-                    .clicked()
-                {
+                let button = look::named(ui.add(button.min_size(whole(ui))), "Rotate");
+                let hint = format!(
+                    "A quarter turn clockwise ({})",
+                    self.keys.text(Action::Rotate)
+                );
+                if button.on_hover_text(hint).clicked() {
                     self.rotate();
                 }
-                self.brightness(ui);
+                let ui = &mut columns[1];
+                let button = Button::new((Icon::Crop.text(12.0), "Crop"));
+                let button = look::named(ui.add(button.min_size(whole(ui))), "Crop");
+                let button = button.on_hover_text("Keeps only a part of the picture");
+                if button.clicked() {
+                    self.start_cropping();
+                }
             });
         });
+        ui.add_space(8.0);
+        if self.opening > 0 {
+            ui.label(self.opening_text());
+        } else {
+            ui.weak("Your originals are never changed.");
+        }
+    }
+
+    /// How exporting went.
+    fn show_ended(&mut self, ui: &mut Ui) {
+        let c = look::colours(ui);
+        let (icon, colour, text) = match &self.ended {
+            None => return,
+            Some(Ended::Saved(path)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                (Icon::Done, c.green, format!("Saved “{name}”"))
+            }
+            Some(Ended::Failed(reason)) => (Icon::Error, c.red, reason.clone()),
+            Some(Ended::Cancelled) => (
+                Icon::Warning,
+                c.weak,
+                "Export was cancelled. Nothing was saved.".into(),
+            ),
+        };
+        let folder = |ui: &mut Ui| {
+            if let Some(Ended::Saved(path)) = &self.ended
+                && ui.button("Open folder").clicked()
+            {
+                show_in_folder(path);
+            }
+        };
+        if message(ui, (icon, colour), &text, folder) {
+            self.ended = None;
+        }
+    }
+
+    fn opening_text(&self) -> String {
+        let videos = if self.opening == 1 { "video" } else { "videos" };
+        format!("Opening {} {videos}…", self.opening)
     }
 
     /// Replaces everything else while a clip is cropped.
@@ -611,15 +732,12 @@ impl App {
         clip.crop = Some(*crop);
         let (_, _, width, height) = clip.crop_pixels();
         let mut keep = None;
-        ui.horizontal(|ui| {
+        look::bar(ui, self.lights, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let done = ui.button(look::heavy("Done")).on_hover_text("Enter");
                 let cancel = ui.button("Cancel").on_hover_text("Esc");
-                if ui
-                    .button("Reset")
-                    .on_hover_text("Keeps the whole picture")
-                    .clicked()
-                {
+                let reset = ui.button("Reset").on_hover_text("Keeps the whole picture");
+                if reset.clicked() {
                     *crop = WHOLE;
                 }
                 if done.clicked() || cancel.clicked() {
@@ -748,52 +866,40 @@ impl App {
         if self.problems.is_empty() {
             return;
         }
-        let c = look::colours(ui);
-        let frame = notice(ui, c.amber);
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(Icon::Warning.text(16.0).color(c.amber));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let is_closed = look::icon_button(ui, Icon::Remove, "Close").clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        // About two lines, so that the preview keeps its room.
-                        const HEIGHT: f32 = 40.0;
-                        let area = egui::ScrollArea::vertical().max_height(HEIGHT);
-                        let area = area.min_scrolled_height(HEIGHT);
-                        area.show(ui, |ui| {
-                            ui.add(egui::Label::new(self.problems.join("\n")).wrap());
-                        });
-                    });
-                    if is_closed {
-                        self.problems.clear();
-                    }
-                });
-            });
-        });
+        let amber = look::colours(ui).amber;
+        let text = self.problems.join("\n");
+        if message(ui, (Icon::Warning, amber), &text, |_| {}) {
+            self.problems.clear();
+        }
     }
 
     /// Shown until there are videos.
     fn drop_area(&mut self, ui: &mut Ui) {
-        let c = look::colours(ui);
-        let frame = egui::Frame::new()
-            .fill(c.surface)
-            .stroke(egui::Stroke::new(1.0, c.line))
-            .corner_radius(8);
-        frame.show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
+        let screen = look::curtain(ui, ui.available_rect_before_wrap());
+        let inside = egui::UiBuilder::new().max_rect(screen.shrink(16.0));
+        ui.scope_builder(inside, |ui| {
+            look::darken(ui);
+            self.show_update(ui);
+            self.show_problems(ui);
             ui.vertical_centered(|ui| {
-                const HEIGHT: f32 = 180.0;
+                const HEIGHT: f32 = 172.0;
                 ui.add_space(((ui.available_height() - HEIGHT) / 2.0).max(0.0));
-                ui.label(Icon::Video.text(40.0).color(c.blue_text));
-                ui.add_space(12.0);
-                ui.label(look::heavy("Drop your videos here").size(20.0));
+                let title = match self.opening {
+                    0 => "Drop your videos here".into(),
+                    _ => self.opening_text(),
+                };
+                ui.label(look::heavy(title).size(24.0));
+                ui.add_space(4.0);
                 ui.weak("MP4, MOV, MKV, WebM and AVI. They play one after the other.");
-                ui.add_space(16.0);
+                ui.add_space(20.0);
                 let button = Button::new(look::heavy("Choose videos"));
-                if ui.add(button.min_size(vec2(132.0, 36.0))).clicked() {
+                if ui
+                    .add(button.min_size(vec2(132.0, look::MAIN_HEIGHT)))
+                    .clicked()
+                {
                     self.pick_videos();
                 }
-                ui.add_space(16.0);
+                ui.add_space(20.0);
                 ui.weak("Your originals are never changed, and nothing is uploaded.");
             });
         });
@@ -828,12 +934,14 @@ impl App {
     }
 
     fn transport(&mut self, ui: &mut Ui) {
-        const TIME: f32 = 88.0;
+        const TIME: f32 = 84.0;
         const PLAY: f32 = 96.0;
+        const VOLUME: f32 = 140.0;
         let gap = ui.spacing().item_spacing.x;
         let width = 2.0 * TIME + PLAY + 2.0 * look::HEIGHT + 4.0 * gap;
         ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - width) / 2.0);
+            let room = ui.available_width() - width;
+            ui.add_space((room / 2.0).min(room - gap - VOLUME).max(0.0));
             let time = |ui: &mut Ui, layout: Layout, text: egui::RichText| {
                 ui.allocate_ui_with_layout(vec2(TIME, look::HEIGHT), layout, |ui| {
                     ui.set_min_width(TIME);
@@ -841,7 +949,7 @@ impl App {
                 });
             };
             let right = Layout::right_to_left(Align::Center);
-            time(ui, right, look::heavy(clock(self.playhead)));
+            time(ui, right, look::heavy(clock(self.playhead)).size(18.0));
             if look::icon_button(
                 ui,
                 Icon::Previous,
@@ -900,6 +1008,8 @@ impl App {
 
     fn cutting(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            self.tools(ui);
+            ui.add_space(8.0);
             for (action, change, hint) in [
                 (
                     Action::CutBefore,
@@ -919,6 +1029,10 @@ impl App {
                 ),
                 (Action::Delete, Edit::delete, "Takes this clip out"),
             ] {
+                if action == Action::Delete {
+                    // Apart, so that it isn't hit by accident.
+                    ui.add_space(12.0);
+                }
                 let can = self.edit.can(change, self.playhead);
                 let button = ui.add_enabled(can, Button::new(action.name()));
                 let hint = format!("{hint} ({})", self.keys.text(action));
@@ -949,42 +1063,40 @@ impl App {
         });
     }
 
+    fn tools(&mut self, ui: &mut Ui) {
+        for (tool, icon, action, name) in [
+            (
+                Tool::Selection,
+                Icon::Selection,
+                Action::Selection,
+                "Select, move and trim",
+            ),
+            (
+                Tool::Razor,
+                Icon::Razor,
+                Action::Razor,
+                "Razor: split where you click",
+            ),
+        ] {
+            let name = format!("{name} ({})", self.keys.text(action));
+            if look::tool_button(ui, icon, &name, self.tool == tool).clicked() {
+                self.tool = tool;
+            }
+        }
+    }
+
     fn timeline(&mut self, ui: &mut Ui) {
-        let asked = ui.horizontal_top(|ui| {
-            let column = vec2(look::HEIGHT, timeline::HEIGHT);
-            ui.allocate_ui_with_layout(column, Layout::top_down(Align::Center), |ui| {
-                ui.add_space(timeline::CLIPS);
-                for (tool, icon, action, name) in [
-                    (
-                        Tool::Selection,
-                        Icon::Selection,
-                        Action::Selection,
-                        "Select, move and trim",
-                    ),
-                    (
-                        Tool::Razor,
-                        Icon::Razor,
-                        Action::Razor,
-                        "Razor: split where you click",
-                    ),
-                ] {
-                    let name = format!("{name} ({})", self.keys.text(action));
-                    if look::tool_button(ui, icon, &name, self.tool == tool).clicked() {
-                        self.tool = tool;
-                    }
-                }
-            });
-            let edit = self.draft.as_ref().unwrap_or(&self.edit);
-            timeline::show(
-                ui,
-                edit,
-                &mut self.contents,
-                &mut self.view,
-                self.tool,
-                self.playhead,
-            )
-        });
-        let Some(asked) = asked.inner else { return };
+        let edit = self.draft.as_ref().unwrap_or(&self.edit);
+        let asked = timeline::show(
+            ui,
+            edit,
+            &mut self.contents,
+            &mut self.view,
+            self.tool,
+            self.playhead,
+            self.lights,
+        );
+        let Some(asked) = asked else { return };
         match asked {
             Asked::Seek(time) => self.seek(time),
             Asked::Split(time) => {
@@ -1002,62 +1114,11 @@ impl App {
         }
     }
 
-    fn export_bar(&mut self, ui: &mut Ui) {
-        if let Some(export) = &self.export {
-            let share = export.progress.share();
-            ui.horizontal(|ui| {
-                ui.set_min_height(look::MAIN_HEIGHT);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        export.progress.cancel();
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(format!("Exporting… {} %", (share * 100.0) as u32));
-                        ui.add(egui::ProgressBar::new(share).desired_height(8.0));
-                    });
-                });
-            });
-        } else {
-            ui.horizontal(|ui| {
-                self.save_to(ui);
-                ui.add_space(8.0);
-                self.choose_type(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if look::primary_button(ui, "Export").clicked() {
-                        self.start_export();
-                    }
-                });
-            });
-        }
-        ui.horizontal(|ui| {
-            let c = look::colours(ui);
-            match &self.ended {
-                Some(Ended::Saved(path)) => {
-                    ui.label(Icon::Done.text(16.0).color(c.green));
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.label(format!("Saved “{name}”"));
-                    if ui.button("Open folder").clicked() {
-                        show_in_folder(path);
-                    }
-                }
-                Some(Ended::Failed(reason)) => {
-                    ui.label(Icon::Error.text(16.0).color(c.red));
-                    ui.add(egui::Label::new(reason).truncate());
-                }
-                Some(Ended::Cancelled) => {
-                    ui.label("Export was cancelled. Nothing was saved.");
-                }
-                None => {
-                    ui.weak("Your originals are never changed.");
-                }
-            }
-        });
-    }
-
-    fn save_to(&mut self, ui: &mut Ui) {
+    /// `longest` is how many letters of the folder's name are shown.
+    fn save_to(&mut self, ui: &mut Ui, longest: usize) {
         const BESIDE: &str = "Next to first video";
-        ui.label("Save to:");
-        let place = self.folder.as_deref().map_or(BESIDE.into(), short_path);
+        let folder = self.folder.as_deref();
+        let place = folder.map_or(BESIDE.into(), |folder| short_path(folder, longest));
         let (button, _) = MenuButton::from_button(menu_button(&place)).ui(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             // Without `close`, the menu only goes away after a mouse click.
@@ -1076,10 +1137,10 @@ impl App {
         if let Some(folder) = &self.folder {
             button.on_hover_text(folder.display().to_string());
         }
+        ui.label("Save to:");
     }
 
     fn choose_type(&mut self, ui: &mut Ui) {
-        ui.label("Type:");
         let now = type_to_use(self.file_type, self.edit.clips()).name();
         let (button, _) = MenuButton::from_button(menu_button(now)).ui(ui, |ui| {
             for to in FileType::ALL {
@@ -1094,6 +1155,7 @@ impl App {
             }
         });
         look::named(button, &format!("Type: {now}"));
+        ui.label("Type:");
     }
 
     fn start_export(&mut self) {
@@ -1239,6 +1301,7 @@ impl eframe::App for App {
         let folder = self.folder.as_ref().map(|f| f.display().to_string());
         storage.set_string(FOLDER_KEY, folder.unwrap_or_default());
         self.keys.save(storage);
+        storage.set_string(THEME_KEY, "chosen".into());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1253,6 +1316,36 @@ fn notice(ui: &Ui, line: egui::Color32) -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, line))
         .corner_radius(6)
         .inner_margin(Margin::symmetric(12, 6))
+}
+
+/// A message that can be closed, with what `more` adds. Says if it was closed.
+fn message(
+    ui: &mut Ui,
+    (icon, colour): (Icon, egui::Color32),
+    text: &str,
+    more: impl FnOnce(&mut Ui),
+) -> bool {
+    // About two lines, so that the preview keeps its room.
+    const HEIGHT: f32 = 36.0;
+    let frame = notice(ui, colour).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(HEIGHT);
+            ui.label(icon.text(16.0).color(colour));
+            let layout = Layout::right_to_left(Align::Center);
+            let is_closed = ui.with_layout(layout, |ui| {
+                let is_closed = look::icon_button(ui, Icon::Remove, "Close").clicked();
+                more(ui);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let area = egui::ScrollArea::vertical().max_height(HEIGHT);
+                    let area = area.min_scrolled_height(HEIGHT);
+                    area.show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+                });
+                is_closed
+            });
+            is_closed.inner
+        })
+    });
+    frame.inner.inner
 }
 
 /// The type of the first video, until the user picks one.
@@ -1274,14 +1367,13 @@ fn show_in_folder(path: &Path) {
 }
 
 /// Leaves out the middle of a long path.
-fn short_path(path: &Path) -> String {
+fn short_path(path: &Path, longest: usize) -> String {
     let parts: Vec<_> = path.components().collect();
     match (path.ancestors().last(), path.file_name()) {
         (Some(drive), Some(name)) => {
-            const LONGEST: usize = 24;
             let mut name = name.to_string_lossy().into_owned();
-            if name.chars().count() > LONGEST {
-                name = name.chars().take(LONGEST - 1).collect::<String>() + "…";
+            if name.chars().count() > longest {
+                name = name.chars().take(longest - 1).collect::<String>() + "…";
             }
             let between = if parts.len() > 3 { "…\\" } else { "" };
             format!("{}{between}{name}", drive.display())
@@ -1299,7 +1391,7 @@ fn show_drop(ui: &Ui, window: egui::Rect) {
         window.shrink(8.0),
         8.0,
         c.surface.gamma_multiply(0.9),
-        egui::Stroke::new(3.0, c.blue),
+        egui::Stroke::new(3.0, c.main),
         egui::StrokeKind::Inside,
     );
     let font = egui::FontId::proportional(24.0);

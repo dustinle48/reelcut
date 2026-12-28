@@ -128,11 +128,15 @@ impl User {
 
     #[track_caller]
     fn find(&self, name: &str) -> &Thing {
-        let found = self
+        let mut found = self
             .things
             .iter()
-            .find(|thing| thing.name.starts_with(name));
-        found.unwrap_or_else(|| panic!("there is no “{name}”"))
+            .filter(|thing| thing.name.starts_with(name));
+        // What can be used comes before the text that says the same.
+        let control = found.clone().find(|thing| thing.role != Role::Label);
+        control
+            .or_else(|| found.next())
+            .unwrap_or_else(|| panic!("there is no “{name}”"))
     }
 
     fn button(&mut self, at: Pos2, pressed: bool) {
@@ -341,6 +345,8 @@ fn changes_the_volume_with_the_keyboard() {
     user.press(Key::ArrowRight);
     assert_eq!(volume(&user), 95);
     user.assert_playhead(0.0);
+    // Past the brightness, which also uses the arrows.
+    user.press(Key::Tab);
     user.press(Key::Tab);
     user.press(Key::ArrowRight);
     assert_eq!(volume(&user), 95);
@@ -360,7 +366,7 @@ fn brightens_the_clip_at_the_playhead() {
     user.wait();
     let slider = user.find("Brightness").place;
     let undo = user.find("Undo").place;
-    assert!(slider.height() >= 32.0 && slider.left() > undo.right() + 80.0);
+    assert!(slider.height() >= 32.0 && slider.top() > undo.bottom() + 80.0);
     user.app.is_stale = false;
     user.drag(slider.center(), slider.right_center());
     assert_eq!(brightness(&user), [0, 100]);
@@ -975,7 +981,7 @@ fn clips_say_what_they_are() {
     assert_eq!(user.find_clip(1).name, cut);
 
     // Names are shortened on narrow clips, so pointing at one shows all of it.
-    let at = user.find_clip(0).place.center();
+    let at = user.find_clip(0).place.center_top() + vec2(0.0, 10.0);
     user.does(vec![Event::PointerMoved(at)]);
     let started = Instant::now();
     while !user.has("a\n0:10.0 long") {
@@ -991,7 +997,6 @@ fn the_scroll_bar_is_easy_to_hit() {
     user.app.view.seconds = 10.0;
     user.wait();
     let clips = user.find_clip(0).place;
-    let export = user.find("Export").place;
     let at = |share: f32, down: f32| pos2(clips.left() + share * 968.0, clips.bottom() + down);
     for down in [1.0, 31.0] {
         user.app.view.from = 0.0;
@@ -1004,7 +1009,7 @@ fn the_scroll_bar_is_easy_to_hit() {
         let from = user.app.view.from;
         assert!((from - 5.0).abs() < 1.0, "{down}: {from}");
     }
-    assert!(clips.bottom() + 32.0 <= export.top());
+    assert!(clips.bottom() + 32.0 <= user.size.y);
 }
 
 #[test]
@@ -1066,6 +1071,96 @@ fn everything_can_be_reached_with_tab() {
     ] {
         let is_reached = reached.iter().any(|thing| thing.starts_with(name));
         assert!(is_reached, "{name}: {reached:#?}");
+    }
+}
+
+/// In every state, and also in the smallest window.
+#[test]
+fn everything_has_its_own_place() {
+    let name = "a video from the summer holidays with a long name.mov";
+    type State = (&'static str, fn(&mut App));
+    let states: [State; 6] = [
+        ("editing", |_| {}),
+        ("opening", |app| app.opening = 12),
+        ("saved", |app| {
+            app.ended = Some(Ended::Saved("a video from the summer_edited.mov".into()));
+        }),
+        ("failed", |app| {
+            app.ended = Some(Ended::Failed("There isn't enough room. ".repeat(4)));
+        }),
+        ("problem", |app| {
+            app.problems.push("“b”: it can't be read".into())
+        }),
+        ("folder", |app| {
+            app.folder = Some("C:\\Videos\\Family\\Summer holidays in the mountains".into());
+        }),
+    ];
+    for size in [
+        vec2(760.0, 560.0),
+        vec2(1000.0, 700.0),
+        vec2(1920.0, 1040.0),
+    ] {
+        for (state, set) in &states {
+            let mut user = User::with(&[name, "b", "c"]);
+            user.size = size;
+            user.app.edit.brighten(0, 100, false);
+            set(&mut user.app);
+            user.wait();
+            let window = Rect::from_min_size(Pos2::ZERO, size);
+            // Nothing in the panel is cut off at its bottom.
+            let panel = user.find("Delete").place.top() - 24.0;
+            for name in ["Rotate", "Crop"] {
+                let bottom = user.find(name).place.bottom();
+                assert!(bottom <= panel, "{state}, {size}: {name} {bottom} {panel}");
+            }
+            let is_clip = |thing: &Thing| thing.name.contains(", clip ");
+            let controls = user.things.iter().filter(|thing| {
+                matches!(thing.role, Role::Button | Role::Slider | Role::RadioButton)
+                    && !is_clip(thing)
+            });
+            let controls: Vec<_> = controls.collect();
+            assert!(controls.len() > 15, "{state}, {size}: {}", controls.len());
+            for (n, one) in controls.iter().enumerate() {
+                let name = &one.name;
+                assert!(window.contains_rect(one.place), "{state}, {size}: {name}");
+                assert!(one.place.height() >= 31.9, "{state}, {size}: {name}");
+                for other in &controls[n + 1..] {
+                    let both = one.place.intersect(other.place);
+                    let is_apart = both.width() <= 0.5 || both.height() <= 0.5;
+                    assert!(is_apart, "{state}, {size}: {name} and {}", other.name);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hints_on_clips_stay_out_of_the_way() {
+    let mut user = User::with(&["a", "b"]);
+    let clip = user.find_clip(1).place;
+    let mut hint_at = |down: f32| {
+        user.does(vec![Event::PointerMoved(
+            clip.center_top() + vec2(0.0, down),
+        )]);
+        for _ in 0..60 {
+            user.wait();
+        }
+        user.things
+            .iter()
+            .any(|t| t.name.contains("Drag it to move"))
+    };
+    assert!(hint_at(10.0), "on its name");
+    assert!(!hint_at(50.0), "on its pictures");
+}
+
+#[test]
+fn the_picture_gets_most_of_the_room() {
+    for (size, least) in [(vec2(760.0, 560.0), 190.0), (vec2(1000.0, 700.0), 320.0)] {
+        let mut user = User::with(&["a"]);
+        user.size = size;
+        user.wait();
+        let height = user.find("Preview").place.height();
+        assert!(height >= least, "{size}: {height}");
     }
 }
 

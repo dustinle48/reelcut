@@ -3,9 +3,9 @@
 use crate::look::{self, Colours};
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
-    Align2, Color32, ColorImage, CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, Role,
-    Sense, Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, TextureHandle, TextureId,
-    TextureOptions, Ui, UiBuilder, WidgetInfo, WidgetText, pos2, vec2,
+    Align2, ColorImage, CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, Role, Sense,
+    Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, TextureHandle, TextureId, TextureOptions,
+    Ui, UiBuilder, WidgetInfo, WidgetText, pos2, vec2,
 };
 use reelcut::edit::{Clip, Edit, End};
 use reelcut::lanes::Lanes;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 const RULER: f32 = 32.0;
 const NAME: f32 = 24.0;
-const PICTURES: f32 = 48.0;
+const PICTURES: f32 = 56.0;
 const SOUND: f32 = 32.0;
 const SCROLL_BAR: f32 = 12.0;
 const GAP: f32 = 4.0;
@@ -188,6 +188,9 @@ struct Drawing<'a> {
     area: Rect,
     /// The part of `area` that the clips are in.
     clips: Rect,
+    /// How far the lights are down.
+    lights: f32,
+    colours: Colours,
     /// Where the razor would cut.
     razor: Option<f32>,
     asked: Option<Asked>,
@@ -201,6 +204,7 @@ pub fn show(
     view: &mut View,
     tool: Tool,
     playhead: f64,
+    lights: f32,
 ) -> Option<Asked> {
     let (_, area) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
@@ -209,7 +213,6 @@ pub fn show(
     let everything = ui.clip_rect();
     ui.shrink_clip_rect(area);
     let total = edit.seconds();
-    let c = look::colours(&ui);
     let trimming = Id::unique("trimming");
     let grip: Option<Grip> = ui.data(|data| data.get_temp(trimming));
     // While an end is dragged the timeline gets longer and shorter, but its scale stays.
@@ -238,6 +241,8 @@ pub fn show(
         tool,
         area,
         clips: Rect::from_x_y_ranges(area.x_range(), top..=bottom),
+        lights,
+        colours: look::dim_colours(&ui, lights),
         razor: None,
         asked: None,
     };
@@ -248,7 +253,7 @@ pub fn show(
             drawing.ends(&mut ui, clip, trimming);
         }
     }
-    drawing.playhead(&around, c, playhead);
+    drawing.playhead(&around, playhead);
     let asked = drawing.asked;
     if view.seconds < total {
         ui.set_clip_rect(everything);
@@ -348,7 +353,11 @@ impl Drawing<'_> {
                 WidgetInfo::selected(Role::Button, true, is_current, label.clone())
             });
             self.act(ui, &response, n, is_current);
-            let response = if self.tool == Tool::Selection && !response.dragged() {
+            // Only on the name, or it would hide the times and tools above it from
+            // someone who looks for a spot.
+            let pointer = response.hover_pos();
+            let is_on_name = pointer.is_some_and(|at| at.y < rect.top() + NAME);
+            let response = if self.tool == Tool::Selection && is_on_name && !response.dragged() {
                 response.on_hover_text(format!(
                     "{name}\n{long} long\nDrag it to move it, or press Ctrl+Left or Ctrl+Right."
                 ))
@@ -362,7 +371,7 @@ impl Drawing<'_> {
                 self.clip(ui, n, rect, is_current);
             }
             if ui.memory(|memory| memory.has_focus(clip_id(n))) {
-                let stroke = Stroke::new(2.0, look::colours(ui).blue_text);
+                let stroke = Stroke::new(2.0, look::colours(ui).text);
                 let inner = rect.shrink(4.0);
                 ui.painter()
                     .rect_stroke(inner, 3.0, stroke, StrokeKind::Inside);
@@ -404,12 +413,12 @@ impl Drawing<'_> {
 
     fn clip(&mut self, ui: &Ui, n: usize, rect: Rect, is_current: bool) {
         let clip = &self.edit.clips()[n];
-        let c = look::colours(ui);
+        let c = self.colours;
         let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, c.surface);
+        painter.rect_filled(rect, 4.0, c.clip);
         let pictures = rect.top() + NAME;
         let sound = pictures + PICTURES;
-        painter.rect_filled(rect.with_min_y(pictures), 0.0, c.button);
+        painter.rect_filled(rect.with_min_y(pictures).with_max_y(sound), 0.0, c.ground);
         let line = Stroke::new(1.0, c.line);
         self.pictures(ui, clip, rect.with_min_y(pictures).with_max_y(sound));
         self.sound(ui, clip, rect.with_min_y(sound));
@@ -440,11 +449,11 @@ impl Drawing<'_> {
                 let tip = pos2(edge + 3.0 * inwards, rect.top() + NAME / 2.0);
                 let back = tip.x + 6.0 * inwards;
                 let corners = vec![tip, pos2(back, tip.y - 5.0), pos2(back, tip.y + 5.0)];
-                painter.add(Shape::convex_polygon(corners, c.blue_text, Stroke::NONE));
+                painter.add(Shape::convex_polygon(corners, c.mark, Stroke::NONE));
             }
         }
         let border = if is_current {
-            Stroke::new(2.0, c.text)
+            Stroke::new(3.0, c.mark)
         } else {
             line
         };
@@ -485,7 +494,7 @@ impl Drawing<'_> {
                 place.left_bottom(),
             ];
             for (pos, uv) in places.into_iter().zip(parts) {
-                let color = Color32::WHITE;
+                let color = look::dim_light(self.lights);
                 mesh.vertices.push(Vertex { pos, uv, color });
             }
             mesh.indices = vec![0, 1, 2, 0, 2, 3];
@@ -494,7 +503,7 @@ impl Drawing<'_> {
     }
 
     fn sound(&self, ui: &Ui, clip: &Clip, lane: Rect) {
-        let c = look::colours(ui);
+        let colour = self.colours.weak * look::dim_light(self.lights);
         let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
         let shown = lane.intersect(self.area);
         if clip.source.sound.is_none() {
@@ -514,7 +523,7 @@ impl Drawing<'_> {
                 // Quiet sound would hardly show otherwise.
                 let half = (loudness.min(1.0).sqrt() * (SOUND / 2.0 - 3.0)).max(0.5);
                 let middle = lane.center().y;
-                painter.vline(x, middle - half..=middle + half, Stroke::new(step, c.weak));
+                painter.vline(x, middle - half..=middle + half, Stroke::new(step, colour));
             }
             x += step;
         }
@@ -568,7 +577,7 @@ impl Drawing<'_> {
             } else {
                 there.right()
             };
-            painter.vline(x, self.clips.y_range(), Stroke::new(4.0, c.blue_text));
+            painter.vline(x, self.clips.y_range(), Stroke::new(4.0, c.mark));
         }
         let name = file_name(&self.edit.clips()[clip]);
         let font = FontId::proportional(12.0);
@@ -634,13 +643,14 @@ impl Drawing<'_> {
             }
             if is_cut {
                 response.on_hover_text(
-                    "Something was cut here. Drag the end outwards to bring it back, or press U.",
+                    "Something was cut here. Drag the end outwards to bring it back, or choose “Uncut”.",
                 );
             }
         }
     }
 
-    fn playhead(&self, painter: &Painter, c: &Colours, playhead: f64) {
+    fn playhead(&self, painter: &Painter, playhead: f64) {
+        let c = &self.colours;
         let x = self.x(playhead);
         let ruler = self.area.top() + RULER;
         let head = [
@@ -654,8 +664,8 @@ impl Drawing<'_> {
         let edge = Stroke::new(1.0, c.ground);
         let line = (ruler - 2.0)..=self.clips.bottom();
         painter.vline(x, line.clone(), Stroke::new(4.0, c.ground));
-        painter.vline(x, line, Stroke::new(2.0, c.blue_text));
-        painter.add(Shape::convex_polygon(head.to_vec(), c.blue_text, edge));
+        painter.vline(x, line, Stroke::new(2.0, c.mark));
+        painter.add(Shape::convex_polygon(head.to_vec(), c.mark, edge));
     }
 }
 

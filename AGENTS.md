@@ -1,8 +1,8 @@
 # Reelcut
 
-A simple Windows desktop video editor in Rust: cut, merge, crop, rotate, then export to MP4, MOV, MKV, WebM or AVI. A sibling of Reelmend, whose look it shares.
+A simple Windows desktop video editor in Rust: cut, merge, crop, rotate, then export to MP4, MOV, MKV, WebM or AVI. A sibling of Reelmend.
 
-The reasons behind the behaviour are in [the design document](docs/superpowers/specs/2026-12-28-video-editor-design.md), and who it is for is in [PRODUCT.md](PRODUCT.md). Read them before changing what the app does, and update them when you do.
+The reasons behind the behaviour are in [the design document](docs/superpowers/specs/2026-12-28-video-editor-design.md), who it is for is in [PRODUCT.md](PRODUCT.md), and how it looks is in [DESIGN.md](DESIGN.md). Read them before changing what the app does, and update them when you do.
 
 ## Rules that must hold
 
@@ -16,6 +16,7 @@ The reasons behind the behaviour are in [the design document](docs/superpowers/s
 - It runs on Windows 10 and 11. Fonts and icons come from Windows, so check that both have them: `SegoeIcons.ttf` is only in 11.
 - Text in the window is plain language, with no words like "codec", "encode", "stream" or "FFmpeg".
 - Everything works from the keyboard and has a name for screen readers. Click targets are at least 32 points high, nothing is shown by colour alone, and "Export" is the only coloured button.
+- Nothing tinted touches the picture: around it is only black, because a colour beside it changes how its own colours look.
 
 ## Commands
 
@@ -49,7 +50,7 @@ The project builds without Microsoft's C++ build tools, as Reelmend does: toolch
 
 | File | What it does |
 |---|---|
-| `src/main.rs` | The window: keys, buttons, playing, cropping and the export bar |
+| `src/main.rs` | The window: keys, buttons, playing, cropping and exporting |
 | `src/timeline.rs` | Draws the timeline, and says what the user wants changed on it |
 | `src/picture.rs` | The preview and the crop box |
 | `src/settings.rs` | The settings page |

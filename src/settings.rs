@@ -22,19 +22,24 @@ impl App {
         // Then Esc only leaves the key as it is.
         let was_waiting = settings.waiting.is_some();
         let mut is_done = false;
-        ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        look::bar(ui, 0.0, |ui| {
             ui.label(look::heavy("Settings").size(20.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let done = ui.button(look::heavy("Done")).on_hover_text("Esc");
                 is_done = done.clicked();
             });
         });
-        self.show_problems(ui);
-        let area = egui::ScrollArea::vertical().auto_shrink(false);
-        area.show(ui, |ui| {
-            theme(ui);
-            self.version(ui);
-            self.hot_keys(ui, &mut settings);
+        let inside = egui::Frame::new().inner_margin(look::MARGIN);
+        inside.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            self.show_problems(ui);
+            let area = egui::ScrollArea::vertical().auto_shrink(false);
+            area.show(ui, |ui| {
+                theme(ui);
+                self.hot_keys(ui, &mut settings);
+                self.version(ui);
+            });
         });
         is_done |= !was_waiting && ui.input(|i| i.key_pressed(Key::Escape));
         if !is_done {

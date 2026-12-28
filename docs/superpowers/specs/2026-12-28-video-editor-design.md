@@ -48,24 +48,24 @@ It is a separate app because Reelmend promises never to re-encode, and cropping 
 The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 to 30 minutes in one edit. The window follows from that. Its layout was designed with impeccable. The user then asked for editing to work like Adobe Premiere, so the timeline follows Premiere's.
 
 ```
-┌ Reelcut ─────────────────────────────────────────────────┐
-│ [+ Add videos]  [Undo]                  [Rotate] [Crop]  │
-│            ┌─────────────────────────┐                   │
-│            │         preview         │                   │
-│            └─────────────────────────┘                   │
-│            4:12.3  [<][ Play ][>]  21:40                 │
-│ [Cut before][Split][Cut after][Uncut][Delete]  [-][+][Fit]│
-│      0:00      5:00  |   10:00      15:00      20:00     │
-│ [^]  [ beach 1 pictures  ][ beach 2 ][ party           ] │
-│ [/]  [ beach 1 sound     ][ sound   ][ sound           ] │
-├──────────────────────────────────────────────────────────┤
-│ Save to: [Next to first video]   Type: [MP4 v]  [Export] │
-│ Your originals are never changed.                        │
-└──────────────────────────────────────────────────────────┘
+┌ Reelcut ──────────────────────────────────────────────────────┐
+│ Reelcut [+ Add videos] [Undo]   Save to: [v] Type: [v] [Export] [*] │
+├───────────────────────────────────────────────────────────────┤
+│ ┌──────────────────────────────────────┐  This clip           │
+│ │                                      │  beach 1.mp4         │
+│ │               preview                │  Brightness  ---o--- │
+│ │                                      │  [Rotate] [Crop]     │
+│ └──────────────────────────────────────┘                      │
+│          4:12.3  [<][ Play ][>]  21:40    [vol]               │
+│ [^][/] [Cut before][Split][Cut after][Uncut]  [Delete]  [-][+][Fit] │
+│ 0:00      5:00  |   10:00      15:00      20:00               │
+│ [ beach 1 pictures  ][ beach 2 ][ party                     ] │
+│ [ beach 1 sound     ][ sound   ][ sound                     ] │
+└───────────────────────────────────────────────────────────────┘
 ```
 
 - **Adding:** drop files in or use the button. Each becomes a clip at the end of the timeline. A file that can't be opened is named, with the reason, and the others are still added. An empty window is one large drop area.
-- **Tools sit next to what they change:** rotate and crop above the picture, cutting above the timeline.
+- **Tools sit next to what they change:** brightness, rotate and crop beside the picture, cutting above the timeline, and everything about the new file in the bar at the top. "Delete" stands apart from the cutting buttons, so that it isn't hit by accident.
 - **Timeline, as in Premiere:** a time ruler with a playhead to drag, and under it one lane with pictures from the clips and one with their sound as a waveform. Clips are as wide as they are long. Drag a clip to move it.
 - **Two tools:** Selection, and Razor, which splits a clip where you click it.
 - **Unlike Premiere (my call):** there is one video track with its own sound, gaps always close by themselves, and there are no other panels. Every tool acts on the clip at the playhead, which is highlighted and is the one in the preview. Clicking a clip moves the playhead there.
@@ -77,7 +77,7 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
   - A clip that was deleted whole comes back with Undo, or by adding the video again.
 - **Precision:** the timeline zooms (buttons, or Ctrl and the mouse wheel) around the playhead, and "Fit" shows everything again. The step buttons and arrow keys move one frame, with Shift one second.
 - **Merge:** the whole timeline is exported as one video, in order.
-- **Brightness:** a slider beside "Rotate" for the clip at the playhead, also in the saved video. It changes the tones between black and white, which stay as they are, so nothing turns grey or is lost **(my call)**. One drag is one change to undo.
+- **Brightness:** a slider above "Rotate" for the clip at the playhead, also in the saved video. It changes the tones between black and white, which stay as they are, so nothing turns grey or is lost **(my call)**. One drag is one change to undo.
 - **Volume:** a mute button and a slider beside the play buttons. They change only how loud it plays while editing; the saved video stays as loud as it is **(my call)**. The app starts at full volume.
 - **Rotate:** a quarter turn clockwise per click, for the clip at the playhead. An existing crop turns with the picture.
 - **Crop:** shows the whole picture of the clip at the playhead, with a box to drag by its edges, corners or middle, and dims what will go. Only "Reset", "Cancel" and "Done" are offered meanwhile.
@@ -98,11 +98,11 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
 | In crop: arrows / with Shift, Enter, Esc | Move / resize the box, done, cancel |
 
 - **Mixed clips:** the first clip sets the picture size. It also sets the frame rate, up to 60 **(my call)**. Other clips are fitted with black bars, never stretched. A clip without sound is silent.
-- **Look (my call):** Reelmend's colours, fonts and icons, light and dark following Windows unless changed in the settings. Export is the only coloured button. Click targets are at least 32 points high.
+- **Look:** a small cinema, which the user picked in version 0.4.0 from three looks, wanting more character and things easier to find. While a video plays, everything around it gets darker, as when the lights go down **(my call: only in the dark theme)**. The picture always stands on black without a tint, so that the red doesn't change how its colours look. Dark at first, because the user edits in the evening; light and "same as Windows" are in the settings. Export is the only coloured button. Click targets are at least 32 points high. [DESIGN.md](../../../DESIGN.md) has the details.
 
 ### Exporting
 
-- The bottom bar shows progress and "Cancel", and afterwards the new file's name with "Open folder" **(my call)**. Editing is locked during an export **(my call)**.
+- The bar at the top shows progress and "Cancel". Afterwards a message under it shows the new file's name with "Open folder" **(my call)**. Editing is locked during an export **(my call)**.
 - Files go next to the first video, or in a folder the user picks, which is remembered, and are named `<first video>_edited.<type>` **(my call)**. If the name is taken, a number is added. Nothing is ever overwritten.
 - The type starts as that of the first video in the timeline, and follows it until the user picks another. M4V counts as MP4, and anything outside the five types starts as MP4 **(my call)**.
 - The file is written under a temporary name and renamed when complete. Cancelling or failing leaves nothing behind.
@@ -120,7 +120,7 @@ Quality is fixed at a level where the loss can't be seen. Files can be larger th
 
 A button with a gear wheel opens them in place of everything else, and playing pauses.
 
-- **Theme:** the same as Windows, light or dark.
+- **Theme:** the same as Windows, light or dark. It starts as dark.
 - **Hot keys:** every key in the table above can be changed, except the arrow keys, Enter and Esc. A key that another action has is swapped with it, so that no action is left without one **(my call)**. Keys that Windows or the app needs are refused.
 - **Version:** shows it, and checks for a newer one when asked.
 

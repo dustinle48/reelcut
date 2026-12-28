@@ -20,18 +20,19 @@ function Get-Logo([int] $size) {
     $tile.AddArc(100 - $round, 100 - $round, $round, $round, 0, 90)
     $tile.AddArc(0, 100 - $round, $round, $round, 90, 90)
     $tile.CloseFigure()
-    $blue = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(0, 95, 184))
-    $g.FillPath($blue, $tile)
+    $velvet = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(138, 31, 53))
+    $brass = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(240, 192, 102))
+    $g.FillPath($velvet, $tile)
 
     $play = [Drawing.PointF[]] @(
         [Drawing.PointF]::new(29, 20), [Drawing.PointF]::new(83, 50), [Drawing.PointF]::new(29, 80))
-    $g.FillPolygon([Drawing.Brushes]::White, $play)
-    $edge = [Drawing.Pen]::new([Drawing.Color]::White, 6)
+    $g.FillPolygon($brass, $play)
+    $edge = [Drawing.Pen]::new($brass, 6)
     $edge.LineJoin = 'Round'
     $g.DrawPolygon($edge, $play)
 
     # At least a pixel and a half, or it disappears in small sizes.
-    $cut = [Drawing.Pen]::new($blue, [Math]::Max(7.5, 150 / $size))
+    $cut = [Drawing.Pen]::new($velvet, [Math]::Max(7.5, 150 / $size))
     $g.DrawLine($cut, 62, 5, 38, 95)
     $g.Dispose()
 

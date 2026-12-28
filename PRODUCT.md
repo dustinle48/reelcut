@@ -14,7 +14,7 @@ Delegated: Rust and egui with FFmpeg, to match its sibling Reelmend.
 
 ## Users
 
-The owner. Mostly shortens videos and fixes the picture (turning, cropping). Joining clips and changing the file type come second. An edit usually holds 2 to 10 videos of 5 to 30 minutes each.
+The owner. Mostly shortens videos and fixes the picture (turning, cropping). Joining clips and changing the file type come second. An edit usually holds 2 to 10 videos of 5 to 30 minutes each. They edit in the evening, in a dim room.
 
 ## Product Purpose
 
@@ -28,7 +28,7 @@ Cut, merge, crop and rotate videos in one window, and export the result as MP4, 
 
 ## Brand Commitments
 
-Assumed, not confirmed: it looks and reads like Reelmend, with the same colours, fonts, icons and plain words. "Reelcut" is a working name.
+The owner picked the "Cinema hall" look: dark red, ivory and brass, and the lights go down while a video plays. It no longer has to look like Reelmend. Words stay plain. [DESIGN.md](DESIGN.md) has the details.
 
 ## Product Principles
 

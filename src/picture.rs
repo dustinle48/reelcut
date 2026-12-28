@@ -1,5 +1,6 @@
 //! The picture above the timeline.
 
+use crate::look;
 use eframe::egui::{
     Align2, Color32, ColorImage, Context, CursorIcon, Id, Rangef, Rect, Role, Sense, Stroke,
     StrokeKind, TextStyle, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -10,6 +11,8 @@ use reelcut::preview::Frame;
 
 /// The preview is never larger than this, in either direction.
 const LARGEST: f32 = 1280.0;
+/// Black around the picture on all sides, so that nothing tinted touches it.
+const EDGE: f32 = 6.0;
 /// In thousandths.
 const FPS: u32 = 30_000;
 
@@ -21,7 +24,7 @@ pub struct Picture {
 
 /// What the preview is made as, for a finished video and the room there is.
 pub fn canvas(finished: Canvas, room: Vec2, pixels_per_point: f32) -> Canvas {
-    let side = |points: f32| (points * pixels_per_point).clamp(2.0, LARGEST) as u32;
+    let side = |points: f32| ((points - 2.0 * EDGE) * pixels_per_point).clamp(2.0, LARGEST) as u32;
     finished.fit(side(room.x), side(room.y), FPS)
 }
 
@@ -50,8 +53,10 @@ impl Picture {
         let (area, response) = ui.allocate_exact_size(room, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Preview"));
         let shape = vec2(canvas.width as f32, canvas.height as f32);
-        let scale = (area.width() / shape.x).min(area.height() / shape.y);
+        let inside = area.shrink(EDGE);
+        let scale = (inside.width() / shape.x).min(inside.height() / shape.y);
         let place = Rect::from_center_size(area.center(), shape * scale);
+        ui.painter().rect_filled(area, 0.0, look::SCREEN);
         ui.painter().rect_filled(place, 0.0, Color32::BLACK);
         if let Some(problem) = &self.problem {
             let font = TextStyle::Body.resolve(ui.style());
