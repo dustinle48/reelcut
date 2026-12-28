@@ -1,6 +1,6 @@
 # Reelcut: design
 
-Status: approved by the user on 2026-12-28, apart from the details of "Uncut", which the user asked for afterwards. Nothing built yet.
+Status: approved by the user on 2026-12-28, apart from the details of "Uncut", which the user asked for afterwards. Built on the branch `video-editor`, and tested on generated clips only.
 
 Items marked **(my call)** were proposed by Claude and weren't discussed. Change any of them.
 
@@ -125,6 +125,8 @@ Quality is fixed at a level where the loss can't be seen. Files can be larger th
 - HDR videos from newer phones may look different after export. Not handled in this version.
 - The preview is small and at most 30 frames per second, and may skip pictures with 4K videos.
 - Only the first video and first sound track of a file are used.
+- Small pictures appear on the timeline first and waveforms after them. With many long videos that can take minutes; editing doesn't have to wait.
+- Not tried yet: videos from real phones, and playing the results on other devices than this computer.
 
 ## How we know it works
 

@@ -172,6 +172,8 @@ impl App {
 
     /// Adds the videos that have been opened.
     fn collect(&mut self) {
+        // Videos that arrive after an export don't hide how it ended.
+        let ended = self.ended.take();
         while let Ok((path, source)) = self.opened.try_recv() {
             self.opening -= 1;
             match source {
@@ -190,6 +192,7 @@ impl App {
                 }
             }
         }
+        self.ended = ended;
     }
 
     /// Changes the edit. `change` can say where the playhead goes.
@@ -421,7 +424,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(ground.inner_margin(Margin::same(16)))
             .show(ui, |ui| self.show(ui));
-        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+        if self.export.is_none() && ui.input(|i| !i.raw.hovered_files.is_empty()) {
             show_drop(ui, window);
         }
         // A click can change something already drawn above it.
@@ -447,7 +450,7 @@ impl App {
             return;
         }
         ui.add_space(4.0);
-        let gaps = ui.spacing().item_spacing.y * 6.0 + 24.0;
+        let gaps = ui.spacing().item_spacing.y * 6.0 + 16.0 + timeline::BELOW;
         let below = look::HEIGHT * 3.0 + timeline::HEIGHT + look::MAIN_HEIGHT + gaps;
         let room = vec2(ui.available_width(), ui.available_height() - below);
         self.preview(ui, room);
@@ -457,7 +460,7 @@ impl App {
             self.cutting(ui);
             self.timeline(ui);
         });
-        ui.add_space(8.0);
+        ui.add_space(timeline::BELOW);
         self.export_bar(ui);
     }
 
@@ -525,7 +528,10 @@ impl App {
                     keep = Some(done.clicked());
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label("Drag the box over what you want to keep.");
+                    ui.label("Drag the corners or edges to frame what you want to keep.")
+                        .on_hover_text(
+                            "The arrow keys move the box. With Shift, they change its size.",
+                        );
                     ui.weak(format!("{width} × {height}"));
                 });
             });
@@ -551,13 +557,13 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let is_closed = look::icon_button(ui, Icon::Remove, "Close").clicked();
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        const MOST: usize = 3;
-                        let mut lines = self.problems.clone();
-                        if lines.len() > MOST {
-                            lines.truncate(MOST);
-                            lines.push(format!("And {} more.", self.problems.len() - MOST));
-                        }
-                        ui.add(egui::Label::new(lines.join("\n")).wrap());
+                        // About two lines, so that the preview keeps its room.
+                        const HEIGHT: f32 = 40.0;
+                        let area = egui::ScrollArea::vertical().max_height(HEIGHT);
+                        let area = area.min_scrolled_height(HEIGHT);
+                        area.show(ui, |ui| {
+                            ui.add(egui::Label::new(self.problems.join("\n")).wrap());
+                        });
                     });
                     if is_closed {
                         self.problems.clear();
@@ -637,7 +643,13 @@ impl App {
             };
             let right = Layout::right_to_left(Align::Center);
             time(ui, right, look::heavy(clock(self.playhead)));
-            if look::icon_button(ui, Icon::Previous, "Back one picture (Left)").clicked() {
+            if look::icon_button(
+                ui,
+                Icon::Previous,
+                "Back one picture (Left), or one second (Shift+Left)",
+            )
+            .clicked()
+            {
                 self.seek(self.edit.step(self.playhead, false));
             }
             let (icon, text) = match self.player {
@@ -649,7 +661,13 @@ impl App {
             if button.on_hover_text("Space").clicked() {
                 self.play_or_pause();
             }
-            if look::icon_button(ui, Icon::Next, "Forward one picture (Right)").clicked() {
+            if look::icon_button(
+                ui,
+                Icon::Next,
+                "Forward one picture (Right), or one second (Shift+Right)",
+            )
+            .clicked()
+            {
                 self.seek(self.edit.step(self.playhead, true));
             }
             let total = egui::RichText::new(clock(self.edit.seconds()));
@@ -944,9 +962,12 @@ impl App {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
         });
-        self.add(dropped);
-        self.collect();
         self.follow_export(ctx);
+        // What is being exported stays what is shown.
+        if self.export.is_none() {
+            self.add(dropped);
+            self.collect();
+        }
         self.contents.lanes.collect();
         self.show_new_pictures(ctx);
     }

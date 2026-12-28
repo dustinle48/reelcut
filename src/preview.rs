@@ -370,11 +370,9 @@ fn sound_command(clips: &[Clip], canvas: &Canvas, rate: u32) -> io::Result<Comma
 fn send_sound(mut from: ChildStdout, to: SyncSender<Vec<[f32; 2]>>) {
     let mut bytes = [0; 8 * 1024];
     while from.read_exact(&mut bytes).is_ok() {
-        let sample = |b: &[u8]| f32::from_le_bytes(b.try_into().expect("four bytes"));
-        let pairs = bytes
-            .chunks_exact(8)
-            .map(|b| [sample(&b[..4]), sample(&b[4..])]);
-        if to.send(pairs.collect()).is_err() {
+        let samples = bytes.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b));
+        let samples: Vec<f32> = samples.collect();
+        if to.send(samples.as_chunks().0.to_vec()).is_err() {
             return;
         }
     }

@@ -4,7 +4,7 @@ use common::*;
 use reelcut::lanes::Lanes;
 use reelcut::preview::Wake;
 use reelcut::source::Source;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -178,4 +178,25 @@ fn pictures_come_before_any_sound() {
     wait(&mut lanes, |lanes| {
         lanes.loudness(&short, 1.0, 2.0).is_some()
     });
+}
+
+#[test]
+fn says_when_nothing_more_comes() {
+    let video = clip("plain-4s.mp4", &PLAIN, 4);
+    let mut lanes = Lanes::new(Arc::new(|| {}));
+    lanes.want(&Arc::new(Source::open(&video).unwrap()));
+    assert!(!lanes.has_all_pictures(&video) && !lanes.has_all_sound(&video));
+    wait(&mut lanes, |lanes| lanes.has_all_sound(&video));
+    assert!(lanes.has_all_pictures(&video));
+    assert!(lanes.loudness(&video, 0.0, 1.0).is_some());
+
+    // Also when they can't be read.
+    let gone = PathBuf::from("gone.mp4");
+    let mut source = Source::open(&video).unwrap();
+    source.path = gone.clone();
+    lanes.want(&Arc::new(source));
+    wait(&mut lanes, |lanes| lanes.has_all_sound(&gone));
+    assert!(lanes.has_all_pictures(&gone));
+    assert!(lanes.picture(&gone, 0.0).is_none());
+    assert!(lanes.loudness(&gone, 0.0, 1.0).is_none());
 }

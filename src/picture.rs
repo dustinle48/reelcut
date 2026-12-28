@@ -1,8 +1,8 @@
 //! The picture above the timeline.
 
 use eframe::egui::{
-    Align2, Color32, ColorImage, Context, CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind,
-    TextStyle, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, ColorImage, Context, CursorIcon, Id, Rangef, Rect, Role, Sense, Stroke,
+    StrokeKind, TextStyle, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use reelcut::edit::Crop;
 use reelcut::graph::Canvas;
@@ -140,14 +140,23 @@ pub fn drag(crop: Crop, grip: Grip, dx: f64, dy: f64, least: (f64, f64)) -> Crop
 
 /// Draws the box over the picture in `place`, and lets the user drag it.
 pub fn crop_box(ui: &mut Ui, place: Rect, crop: &mut Crop, least: (f64, f64)) {
-    /// How far around an edge or corner it can be grabbed.
-    const AROUND: f32 = 8.0;
-    const CORNER: f32 = 32.0;
+    /// How far from an edge or corner it can be grabbed.
+    const AROUND: f32 = 16.0;
     let at = |x: f64, y: f64| place.min + place.size() * vec2(x as f32, y as f32);
     let kept = Rect::from_min_max(
         at(crop.x, crop.y),
         at(crop.x + crop.width, crop.y + crop.height),
     );
+
+    // Where an edge can be grabbed. In a small box, some of the middle stays free.
+    let reach = |edge: i8, side: Rangef| {
+        let inside = AROUND.min(side.span() / 4.0);
+        match edge {
+            -1 => Rangef::new(side.min - AROUND, side.min + inside),
+            1 => Rangef::new(side.max - inside, side.max + AROUND),
+            _ => side,
+        }
+    };
 
     for grip in [
         Grip::Middle,
@@ -160,33 +169,12 @@ pub fn crop_box(ui: &mut Ui, place: Rect, crop: &mut Crop, least: (f64, f64)) {
         Grip::BottomLeft,
         Grip::BottomRight,
     ] {
-        let center = match grip.edges() {
-            (0, 0) => kept,
-            (across, 0) => {
-                let x = if across < 0 {
-                    kept.left()
-                } else {
-                    kept.right()
-                };
-                Rect::from_x_y_ranges(x..=x, kept.y_range()).expand(AROUND)
-            }
-            (0, down) => {
-                let y = if down < 0 { kept.top() } else { kept.bottom() };
-                Rect::from_x_y_ranges(kept.x_range(), y..=y).expand(AROUND)
-            }
-            (across, down) => {
-                let x = if across < 0 {
-                    kept.left()
-                } else {
-                    kept.right()
-                };
-                let y = if down < 0 { kept.top() } else { kept.bottom() };
-                Rect::from_center_size(pos2(x, y), Vec2::splat(CORNER))
-            }
-        };
+        let (across, down) = grip.edges();
+        let area =
+            Rect::from_x_y_ranges(reach(across, kept.x_range()), reach(down, kept.y_range()));
         let id = Id::unique(("crop", grip.edges()));
         let response = ui
-            .interact(center, id, Sense::DRAG)
+            .interact(area, id, Sense::DRAG)
             .on_hover_and_drag_cursor(grip.cursor());
         if grip == Grip::Middle {
             response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Crop box"));
@@ -218,13 +206,17 @@ pub fn crop_box(ui: &mut Ui, place: Rect, crop: &mut Crop, least: (f64, f64)) {
         let stroke = Stroke::new(width, colour);
         painter.rect_stroke(kept, 0.0, stroke, StrokeKind::Middle);
     }
-    for corner in [
+    for handle in [
         kept.left_top(),
+        kept.center_top(),
         kept.right_top(),
+        kept.left_center(),
+        kept.right_center(),
         kept.left_bottom(),
+        kept.center_bottom(),
         kept.right_bottom(),
     ] {
-        let mark = Rect::from_center_size(corner, Vec2::splat(12.0));
+        let mark = Rect::from_center_size(handle, Vec2::splat(12.0));
         let edge = Stroke::new(1.0, Color32::BLACK);
         painter.rect(mark, 2.0, Color32::WHITE, edge, StrokeKind::Outside);
     }

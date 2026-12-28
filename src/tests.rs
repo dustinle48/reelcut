@@ -11,6 +11,7 @@ struct User {
     app: App,
     /// The name, place and state of everything a screen reader can find.
     things: Vec<Thing>,
+    size: Vec2,
 }
 
 struct Thing {
@@ -44,6 +45,7 @@ impl User {
             ctx,
             app,
             things: Vec::new(),
+            size: vec2(1000.0, 700.0),
         };
         for name in names {
             user.app.change(|edit| {
@@ -56,13 +58,18 @@ impl User {
     }
 
     fn does(&mut self, events: Vec<Event>) {
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+        self.gets(RawInput {
             events,
             ..Default::default()
-        };
+        });
+    }
+
+    fn gets(&mut self, mut input: RawInput) {
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
         let ctx = self.ctx.clone();
         self.app.take_arrows(&ctx, &mut input);
+        // What eframe does before the window is drawn.
+        ctx.input_mut(|i| i.raw = input.clone());
         self.app.update(&ctx);
         let mut output = ctx.run_ui(input, |ui| self.app.window(ui));
         output.textures_delta.clear();
@@ -722,4 +729,190 @@ fn closing_during_an_export_leaves_nothing() {
     user.wait_until(|_| names(&folder).len() > 1);
     user.app.close();
     assert_eq!(names(&folder), ["x.webm"]);
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        unreachable!("the app opens the file itself")
+    }
+}
+
+#[test]
+fn no_video_is_added_during_an_export() {
+    let (mut user, folder) = with_video("no_video_is_added_during_an_export", "x.webm", 10);
+    let other = make_clip("plain-4s.mp4", &PLAIN, 4);
+    let drop = || RawInput {
+        dropped_files: vec![Arc::new(Dropped(other.clone()))],
+        ..Default::default()
+    };
+    // One is still being opened when the export starts, one comes later.
+    user.app.add([other.clone()]);
+    user.app.start_export();
+    user.gets(drop());
+    std::thread::sleep(Duration::from_millis(500));
+    user.wait();
+    assert!(user.has("Exporting"));
+    assert_eq!(user.clips(), "x.webm0-10");
+    user.click("Cancel");
+    user.wait_until(|user| !user.has("Exporting"));
+    user.wait_until(|user| user.app.opening == 0);
+    assert_eq!(user.clips(), "x.webm0-10 plain-4s.mp40-4");
+    user.find("Export was cancelled");
+    assert_eq!(names(&folder), ["x.webm"]);
+
+    user.gets(drop());
+    user.wait_until(|user| user.app.edit.clips().len() == 3);
+}
+
+#[test]
+fn many_problems_leave_room_for_the_rest() {
+    let mut user = User::with(&["a", "b"]);
+    user.size = vec2(760.0, 560.0);
+    user.wait();
+    let before = user.find("Preview").place.height();
+    let name = "A very long name of a file from a phone ".repeat(5);
+    let problem = format!("“{name}.mp4”: This isn't a video the app can open.");
+    user.app.problems = vec![problem; 6];
+    user.wait();
+    let after = user.find("Preview").place.height();
+    assert!(before - after < 64.0, "{before} to {after}");
+    assert!(user.find("Export").place.bottom() < 560.0);
+    user.click("Close");
+    assert!(user.app.problems.is_empty());
+}
+
+#[test]
+fn clips_say_what_they_are() {
+    let mut user = User::with(&["a", "b"]);
+    assert_eq!(user.find_clip(1).name, "b, clip 2 of 2, 0:10.0 long");
+    user.app.seek(13.0);
+    user.press(Key::Q);
+    let cut = "b, clip 2 of 2, 0:07.0 long, cut at the start";
+    assert_eq!(user.find_clip(1).name, cut);
+    user.app.seek(15.0);
+    user.press(Key::W);
+    let cut = "b, clip 2 of 2, 0:05.0 long, cut at the start, cut at the end";
+    assert_eq!(user.find_clip(1).name, cut);
+
+    // Names are shortened on narrow clips, so pointing at one shows all of it.
+    let at = user.find_clip(0).place.center();
+    user.does(vec![Event::PointerMoved(at)]);
+    let started = Instant::now();
+    while !user.has("a\n0:10.0 long") {
+        assert!(started.elapsed() < Duration::from_secs(5), "no hint");
+        std::thread::sleep(Duration::from_millis(50));
+        user.wait();
+    }
+}
+
+#[test]
+fn the_scroll_bar_is_easy_to_hit() {
+    let mut user = User::with(&["a", "b", "c", "d"]);
+    user.app.view.seconds = 10.0;
+    user.wait();
+    let clips = user.find_clip(0).place;
+    let export = user.find("Export").place;
+    let at = |share: f32, down: f32| pos2(clips.left() + share * 968.0, clips.bottom() + down);
+    for down in [1.0, 31.0] {
+        user.app.view.from = 0.0;
+        user.wait();
+        // A click brings its place to the middle, and dragging goes on from there.
+        user.click_at(at(0.5, down));
+        let from = user.app.view.from;
+        assert!((from - 15.0).abs() < 1.0, "{down}: {from}");
+        user.drag(at(0.5, down), at(0.25, down));
+        let from = user.app.view.from;
+        assert!((from - 5.0).abs() < 1.0, "{down}: {from}");
+    }
+    assert!(clips.bottom() + 32.0 <= export.top());
+}
+
+#[test]
+fn crop_edges_are_easy_to_hit() {
+    let mut user = User::with(&["a"]);
+    user.click("Crop");
+    let whole = user.find("Crop box").place;
+    let at = |x: f32, y: f32| whole.min + whole.size() * vec2(x, y);
+    // From 15 points outside and inside.
+    let away = vec2(0.0, 15.0);
+    user.drag(at(0.5, 0.0) - away, at(0.5, 0.2) - away);
+    user.drag(at(0.5, 1.0) - away, at(0.5, 0.8) - away);
+    user.click("Done");
+    assert_eq!(crop_of(&user, 0), Some([0.0, 0.2, 1.0, 0.6]));
+}
+
+#[test]
+fn everything_can_be_reached_with_tab() {
+    let mut user = User::with(&["a.mov", "b.mov"]);
+    user.app.seek(13.0);
+    user.press(Key::Q);
+    user.app.seek(15.0);
+    user.click("Zoom in");
+    let mut reached = Vec::new();
+    for _ in 0..40 {
+        user.press(Key::Tab);
+        let focused = user.ctx.memory(|memory| memory.focused());
+        let id = focused.expect("something has the focus").accesskit_id();
+        let thing = user.things.iter().find(|thing| thing.id == id);
+        reached.push(thing.expect("it has a name").name.clone());
+    }
+    for name in [
+        "Add videos",
+        "Undo",
+        "Rotate",
+        "Crop",
+        "Back one picture",
+        "Play",
+        "Forward one picture",
+        "Cut before",
+        "Split",
+        "Cut after",
+        "Uncut",
+        "Delete",
+        "Zoom in",
+        "Zoom out",
+        "Fit",
+        "Select",
+        "Razor",
+        "a.mov",
+        "b.mov",
+        "Save to",
+        "Type",
+        "Export",
+    ] {
+        let is_reached = reached.iter().any(|thing| thing.starts_with(name));
+        assert!(is_reached, "{name}: {reached:#?}");
+    }
+}
+
+#[test]
+fn picks_the_type_with_the_keyboard() {
+    let mut user = User::with(&["a.mov"]);
+    let focused = |user: &User| {
+        let id = user.ctx.memory(|memory| memory.focused())?.accesskit_id();
+        let thing = user.things.iter().find(|thing| thing.id == id)?;
+        Some(thing.name.clone())
+    };
+    for (key, name) in [(Key::Enter, "Type: "), (Key::Space, "WebM")] {
+        for _ in 0..40 {
+            if focused(&user).is_some_and(|now| now.starts_with(name)) {
+                break;
+            }
+            user.press(Key::Tab);
+        }
+        assert!(
+            focused(&user).is_some_and(|now| now.starts_with(name)),
+            "{name}"
+        );
+        user.press(key);
+    }
+    user.find("Type: WebM");
+    assert!(!user.has("AVI"), "the menu is closed");
 }

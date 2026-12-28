@@ -25,11 +25,15 @@ struct Strip {
     pictures: Vec<(f64, Frame)>,
     /// The loudest sample of each short piece, from 0 to 1.
     peaks: Vec<f32>,
+    has_all_pictures: bool,
+    has_all_sound: bool,
 }
 
 enum Made {
     Picture(f64, Frame),
     Peaks(Vec<f32>),
+    AllPictures,
+    AllSound,
 }
 
 /// Made in the background, one video after the other.
@@ -66,8 +70,19 @@ impl Lanes {
             match part {
                 Made::Picture(time, frame) => strip.pictures.push((time, frame)),
                 Made::Peaks(peaks) => strip.peaks.extend(peaks),
+                Made::AllPictures => strip.has_all_pictures = true,
+                Made::AllSound => strip.has_all_sound = true,
             }
         }
+    }
+
+    /// Whether there is nothing more to wait for, also if reading them failed.
+    pub fn has_all_pictures(&self, path: &Path) -> bool {
+        self.strips.get(path).is_some_and(|s| s.has_all_pictures)
+    }
+
+    pub fn has_all_sound(&self, path: &Path) -> bool {
+        self.strips.get(path).is_some_and(|s| s.has_all_sound)
     }
 
     /// The picture nearest to a time, and its number, which never changes.
@@ -110,9 +125,11 @@ fn work(
         };
         if let Some(source) = next {
             make_pictures(&source, &|part| send(&source, part))?;
+            send(&source, Made::AllPictures).then_some(())?;
             silent.push_back(source);
         } else if let Some(source) = silent.pop_front() {
             make_peaks(&source, &|part| send(&source, part))?;
+            send(&source, Made::AllSound).then_some(())?;
         }
     }
 }
@@ -127,7 +144,7 @@ fn make_pictures(source: &Source, send: &impl Fn(Made) -> bool) -> Option<()> {
     let count = (source.seconds as usize).clamp(1, MOST_PICTURES);
     // From coarse to fine, so that the whole clip is soon covered.
     let order = [8, 4, 2, 1].into_iter().flat_map(|step| {
-        let is_new = move |n: &usize| step == 8 || n % (step * 2) != 0;
+        let is_new = move |n: &usize| step == 8 || !n.is_multiple_of(step * 2);
         (0..count).step_by(step).filter(is_new)
     });
     for n in order {
@@ -180,8 +197,11 @@ fn make_peaks(source: &Source, send: &impl Fn(Made) -> bool) -> Option<()> {
     let mut bytes = [0; SAMPLE_RATE * 4 * 2];
     loop {
         let count = read_most(output, &mut bytes);
-        let sample = |b: &[u8]| f32::from_le_bytes(b.try_into().expect("four bytes")).abs();
-        let peak = |piece: &[u8]| piece.chunks_exact(4).map(sample).fold(0.0, f32::max);
+        let sample = |b: &[u8; 4]| f32::from_le_bytes(*b).abs();
+        let peak = |piece: &[u8]| {
+            let samples = piece.as_chunks().0;
+            samples.iter().map(sample).fold(0.0, f32::max)
+        };
         let peaks: Vec<f32> = bytes[..count]
             .chunks(SAMPLE_RATE * 4 / PER_SECOND)
             .map(peak)

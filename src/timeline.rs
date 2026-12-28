@@ -17,11 +17,13 @@ const RULER: f32 = 32.0;
 const NAME: f32 = 24.0;
 const PICTURES: f32 = 48.0;
 const SOUND: f32 = 32.0;
-const SCROLL_BAR: f32 = 10.0;
+const SCROLL_BAR: f32 = 12.0;
 const GAP: f32 = 4.0;
 /// From the top of the timeline to its clips.
 pub const CLIPS: f32 = RULER + GAP;
 pub const HEIGHT: f32 = CLIPS + NAME + PICTURES + SOUND + GAP + SCROLL_BAR;
+/// How far below the timeline its scroll bar can still be clicked.
+pub const BELOW: f32 = look::HEIGHT - GAP - SCROLL_BAR;
 /// How wide the part of a clip is that trims it.
 const GRIP: f32 = 12.0;
 
@@ -204,6 +206,7 @@ pub fn show(
     let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
     // Half of the playhead can be outside.
     let around = ui.painter_at(area.expand2(vec2(8.0, 0.0)));
+    let everything = ui.clip_rect();
     ui.shrink_clip_rect(area);
     let total = edit.seconds();
     let c = look::colours(&ui);
@@ -248,6 +251,7 @@ pub fn show(
     drawing.playhead(&around, c, playhead);
     let asked = drawing.asked;
     if view.seconds < total {
+        ui.set_clip_rect(everything);
         scroll_bar(&mut ui, area, view, total);
     }
     asked
@@ -308,7 +312,8 @@ impl Drawing<'_> {
             } else {
                 time.trim_end_matches(".0")
             };
-            let place = pos2(x + 4.0, ruler.bottom() - 2.0);
+            // Next to the playhead, when that is on the mark.
+            let place = pos2(x + 10.0, ruler.bottom() - 2.0);
             let font = TextStyle::Small.resolve(ui.style());
             let text = ui.painter().layout_no_wrap(time.into(), font, c.weak);
             if place.x + text.size().x <= area.right() {
@@ -328,17 +333,28 @@ impl Drawing<'_> {
             let clip = &self.edit.clips()[n];
             let rect = self.rect(n);
             let response = ui.interact(rect, clip_id(n), Sense::click_and_drag());
-            let label = format!(
-                "{}, clip {} of {count}, {} long",
-                file_name(clip),
-                n + 1,
-                clock(clip.seconds())
-            );
+            let (name, long) = (file_name(clip), clock(clip.seconds()));
+            let mut label = format!("{name}, clip {} of {count}, {long} long", n + 1);
+            for (end, cut) in [
+                (End::Start, ", cut at the start"),
+                (End::Finish, ", cut at the end"),
+            ] {
+                if self.edit.is_cut(n, end) {
+                    label += cut;
+                }
+            }
             let is_current = current == Some(n);
             response.widget_info(|| {
                 WidgetInfo::selected(Role::Button, true, is_current, label.clone())
             });
             self.act(ui, &response, n, is_current);
+            let response = if self.tool == Tool::Selection && !response.dragged() {
+                response.on_hover_text(format!(
+                    "{name}\n{long} long\nDrag it to move it, or press Ctrl+Left or Ctrl+Right."
+                ))
+            } else {
+                response
+            };
             if (response.dragged() || response.drag_stopped()) && self.tool == Tool::Selection {
                 moving = response.interact_pointer_pos().map(|at| (n, at, response));
             }
@@ -452,6 +468,13 @@ impl Drawing<'_> {
             let place = Rect::from_min_size(pos2(left, lane.top()), size);
             let at = clip.start + (place.center().x - lane.left()) as f64 * seconds;
             let Some(texture) = self.contents.picture(ui, &clip.source.path, at) else {
+                let is_loading = !self.contents.lanes.has_all_pictures(&clip.source.path);
+                let text = if is_loading {
+                    "Loading pictures…"
+                } else {
+                    "Pictures can't be shown"
+                };
+                self.note(ui, lane, text);
                 break;
             };
             let mut mesh = Mesh::with_texture(texture);
@@ -475,24 +498,51 @@ impl Drawing<'_> {
         let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
         let shown = lane.intersect(self.area);
         if clip.source.sound.is_none() {
-            let font = TextStyle::Small.resolve(ui.style());
-            let place = pos2(shown.left() + GRIP, lane.center().y);
-            painter.text(place, Align2::LEFT_CENTER, "No sound", font, c.weak);
+            self.note(ui, lane, "No sound");
             return;
         }
+        let (lanes, path) = (&self.contents.lanes, &clip.source.path);
         let seconds = clip.seconds() / lane.width() as f64;
         let time = |x: f32| clip.start + (x - lane.left()) as f64 * seconds;
+        // One line for each pixel of the screen, so that no gaps show.
+        let step = 1.0 / ui.pixels_per_point();
+        let mut is_empty = true;
         let mut x = shown.left();
         while x < shown.right() {
-            let lanes = &self.contents.lanes;
-            if let Some(loudness) = lanes.loudness(&clip.source.path, time(x), time(x + 1.0)) {
+            if let Some(loudness) = lanes.loudness(path, time(x), time(x + step)) {
+                is_empty = false;
                 // Quiet sound would hardly show otherwise.
                 let half = (loudness.min(1.0).sqrt() * (SOUND / 2.0 - 3.0)).max(0.5);
                 let middle = lane.center().y;
-                painter.vline(x, middle - half..=middle + half, Stroke::new(1.0, c.weak));
+                painter.vline(x, middle - half..=middle + half, Stroke::new(step, c.weak));
             }
-            x += 1.0;
+            x += step;
         }
+        if is_empty {
+            let text = if !lanes.has_all_sound(path) {
+                "Loading sound…"
+            } else if lanes.loudness(path, 0.0, 0.0).is_none() {
+                "Sound can't be shown"
+            } else {
+                "No sound"
+            };
+            self.note(ui, lane, text);
+        }
+    }
+
+    /// Says why a lane of a clip is empty.
+    fn note(&self, ui: &Ui, lane: Rect, text: &str) {
+        let shown = lane.intersect(self.area);
+        let painter = ui.painter().with_clip_rect(shown.intersect(ui.clip_rect()));
+        let font = TextStyle::Small.resolve(ui.style());
+        let place = pos2(shown.left() + GRIP, lane.center().y);
+        painter.text(
+            place,
+            Align2::LEFT_CENTER,
+            text,
+            font,
+            look::colours(ui).weak,
+        );
     }
 
     /// Shows where a dragged clip would go, and asks for it when it is let go.
@@ -616,8 +666,17 @@ fn scroll_bar(ui: &mut Ui, area: Rect, view: &mut View, total: f64) {
     let left = x(view.from);
     let right = x(view.from + view.seconds).max(left + 24.0);
     let thumb = Rect::from_x_y_ranges(left..=right, track.y_range());
-    let response = ui.interact(track, Id::unique("scroll bar"), Sense::DRAG);
-    if response.dragged() {
+    let around = Rect::from_x_y_ranges(track.x_range(), track.top() - GAP..=track.bottom() + BELOW);
+    let response = ui.interact(around, Id::unique("scroll bar"), Sense::DRAG);
+    if response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && let Some(at) = response.interact_pointer_pos()
+        && !thumb.x_range().contains(at.x)
+    {
+        let time = ((at.x - track.left()) / track.width()) as f64 * total;
+        view.from = time - view.seconds / 2.0;
+        view.keep_inside(total);
+    } else if response.dragged() {
         view.from += response.drag_delta().x as f64 / track.width() as f64 * total;
         view.keep_inside(total);
     }
