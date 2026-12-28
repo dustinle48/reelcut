@@ -1,0 +1,39 @@
+# Builds the download and publishes it when a version tag such as v0.1.0 is pushed.
+# Built here and not on someone's computer, because the exe contains the paths
+# of the computer that built it.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./setup.ps1
+      - run: cargo test --release --locked --test export
+      - run: cargo build --release --locked
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory Reelcut | Out-Null
+          Copy-Item -Recurse target/release/reelcut.exe, ffmpeg Reelcut
+          $zip = "Reelcut-$env:GITHUB_REF_NAME-windows.zip"
+          Compress-Archive Reelcut $zip
+          @'
+          For 64-bit Windows. Nothing needs to be installed.
+
+          1. Download the file `Reelcut-…-windows.zip` below.
+          2. Right-click it and choose "Extract All".
+          3. Open the folder `Reelcut` and start `reelcut.exe`. Keep the folder `ffmpeg` next to it.
+
+          Windows may warn about an unknown publisher, because the app isn't signed.
+
+          Reelcut uses FFmpeg 9.1, a separate program under the GNU General Public License 3, included unchanged with its license. Its [build](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) and [source code](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) are public.
+          '@ | Set-Content notes.md
+          gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "Reelcut $env:GITHUB_REF_NAME" --notes-file notes.md
