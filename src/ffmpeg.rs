@@ -13,9 +13,16 @@ pub fn ffmpeg() -> io::Result<Command> {
     Ok(command)
 }
 
+/// Every file is looked at with this before anything else is done with it, so
+/// this is where files that aren't videos are kept out. Some are lists that
+/// point to other files or to the internet, and FFmpeg would follow them.
 pub fn ffprobe() -> io::Result<Command> {
+    const VIDEOS: &str = "mov,matroska,avi,mpegts,mpeg,flv,asf,ogg";
     let mut command = tool("ffprobe.exe")?;
-    command.args(["-hide_banner", "-loglevel", "error"]);
+    command
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(["-format_whitelist", VIDEOS])
+        .args(["-protocol_whitelist", "file"]);
     Ok(command)
 }
 

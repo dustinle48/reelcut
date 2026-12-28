@@ -152,3 +152,39 @@ fn a_picture_that_starts_late() {
     let late = red("late.mp4", 4, 6, &["-filter:v", "setpts=PTS+1/TB"]);
     assert!((late.seconds - 5.0).abs() < 0.05, "{}", late.seconds);
 }
+
+/// FFmpeg can follow lists that point to other files and to the internet.
+#[test]
+fn only_videos_are_opened_and_nothing_they_point_to() {
+    let folder = folder("only_videos_are_opened_and_nothing_they_point_to");
+    let internet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    internet.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/a.ts", internet.local_addr().unwrap());
+
+    let video = clip("plain-4s.mp4", &PLAIN, 4);
+    let piece = folder.join("piece.ts");
+    let copied = reelcut::ffmpeg::ffmpeg()
+        .unwrap()
+        .arg("-i")
+        .arg(&video)
+        .args(["-c", "copy"])
+        .arg(&piece)
+        .status();
+    assert!(copied.unwrap().success());
+    assert!(Source::open(&piece).is_ok(), "a video by itself is fine");
+
+    let hls = |piece: &str| {
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{piece}\n#EXT-X-ENDLIST\n")
+    };
+    for (name, list) in [
+        ("near.mp4", hls("piece.ts")),
+        ("far.mp4", hls(&address)),
+        ("near.mov", "ffconcat version 1.0\nfile piece.ts\n".into()),
+        ("far.mov", format!("ffconcat version 1.0\nfile {address}\n")),
+    ] {
+        let path = folder.join(name);
+        std::fs::write(&path, list).unwrap();
+        assert!(Source::open(&path).is_err(), "{name} was opened");
+    }
+    assert!(internet.accept().is_err(), "something was asked for");
+}
