@@ -1,6 +1,6 @@
 # Reelcut: design
 
-Status: approved by the user on 2026-12-28, apart from the details of "Uncut", which the user asked for afterwards. Built on the branch `video-editor`, and tested on generated clips only.
+Status: approved by the user on 2026-12-28, apart from the details of "Uncut", which the user asked for afterwards. Built, and tested on generated clips only.
 
 Items marked **(my call)** were proposed by Claude and weren't discussed. Change any of them.
 
