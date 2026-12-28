@@ -17,6 +17,7 @@ use reelcut::graph::Canvas;
 use reelcut::preview::{Player, Stills, Volume, Wake};
 use reelcut::progress::Progress;
 use reelcut::source::Source;
+use reelcut::update::{self, Update};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -43,6 +44,9 @@ fn main() -> eframe::Result {
             let folder = cc.storage.and_then(|s| s.get_string(FOLDER_KEY));
             app.folder = folder.filter(|f| !f.is_empty()).map(PathBuf::from);
             app.add(std::env::args_os().skip(1).map(PathBuf::from));
+            if update::is_installed() {
+                app.look_for_update();
+            }
             Ok(Box::new(app))
         }),
     )
@@ -72,6 +76,13 @@ enum Ended {
     Saved(PathBuf),
     Cancelled,
     Failed(String),
+}
+
+enum Updating {
+    Offered(Update),
+    Loading(Update, JoinHandle<Result<PathBuf, String>>),
+    /// Downloaded, but there is something that closing the app would lose.
+    Ready(Update, PathBuf),
 }
 
 type Opened = (PathBuf, Result<Source, String>);
@@ -117,6 +128,8 @@ struct App {
     opened: Receiver<Opened>,
     opening: usize,
     problems: Vec<String>,
+    looking: Option<JoinHandle<Option<Update>>>,
+    updating: Option<Updating>,
     /// Arrow keys that were pressed since the window was last drawn.
     arrows: Vec<(Key, Modifiers)>,
 }
@@ -167,6 +180,8 @@ impl App {
             opened,
             opening: 0,
             problems: Vec::new(),
+            looking: None,
+            updating: None,
             arrows: Vec::new(),
         }
     }
@@ -493,7 +508,10 @@ impl App {
             return;
         }
         let is_free = self.export.is_none();
-        ui.add_enabled_ui(is_free, |ui| self.top(ui));
+        ui.add_enabled_ui(is_free, |ui| {
+            self.top(ui);
+            self.show_update(ui);
+        });
         self.show_problems(ui);
         if self.edit.clips().is_empty() {
             self.drop_area(ui);
@@ -592,16 +610,113 @@ impl App {
         }
     }
 
+    fn look_for_update(&mut self) {
+        let wake = self.wake.clone();
+        self.looking = Some(std::thread::spawn(move || {
+            let found = update::check(env!("CARGO_PKG_VERSION"));
+            wake();
+            found
+        }));
+    }
+
+    fn load_update(&mut self, update: Update) {
+        let (wake, wanted) = (self.wake.clone(), update.clone());
+        let thread = std::thread::spawn(move || {
+            let result = wanted.download();
+            wake();
+            result
+        });
+        self.updating = Some(Updating::Loading(update, thread));
+    }
+
+    fn follow_update(&mut self, ctx: &egui::Context) {
+        if let Some(thread) = self.looking.take_if(|thread| thread.is_finished()) {
+            let found = thread.join().ok().flatten();
+            self.updating = found.map(Updating::Offered);
+        }
+        let is_loaded = |updating: &mut Updating| matches!(updating, Updating::Loading(_, t) if t.is_finished());
+        if let Some(Updating::Loading(update, thread)) = self.updating.take_if(is_loaded) {
+            match thread.join().expect("downloading doesn't panic") {
+                Ok(installer) => {
+                    let nothing_is_lost = self.edit.clips().is_empty() && self.opening == 0;
+                    if nothing_is_lost && self.export.is_none() {
+                        self.install(ctx, &installer);
+                    } else {
+                        self.updating = Some(Updating::Ready(update, installer));
+                    }
+                }
+                Err(problem) => {
+                    self.problems.push(problem);
+                    self.updating = Some(Updating::Offered(update));
+                }
+            }
+        }
+    }
+
+    fn install(&mut self, ctx: &egui::Context, installer: &Path) {
+        match update::install(installer) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(_) => {
+                let problem = "The update couldn't be installed. Try again later.";
+                self.problems.push(problem.into());
+            }
+        }
+    }
+
+    fn show_update(&mut self, ui: &mut Ui) {
+        let (text, button, hint) = match &self.updating {
+            None => return,
+            Some(Updating::Offered(update)) => (
+                format!("Version {} of Reelcut is ready.", update.version),
+                Some("Update"),
+                "Downloads and installs it, and opens Reelcut again",
+            ),
+            Some(Updating::Loading(update, _)) => {
+                (format!("Downloading version {}…", update.version), None, "")
+            }
+            Some(Updating::Ready(update, _)) => (
+                format!(
+                    "Reelcut closes to install version {}, and this edit will be lost. \
+                     Export it first if you need it.",
+                    update.version
+                ),
+                Some("Install now"),
+                "Installs it, and opens Reelcut again",
+            ),
+        };
+        let c = look::colours(ui);
+        let frame = notice(ui, c.line);
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(button) = button {
+                        let is_closed = look::icon_button(ui, Icon::Remove, "Not now").clicked();
+                        let is_wanted = ui.button(button).on_hover_text(hint).clicked();
+                        if is_closed || is_wanted {
+                            let updating = self.updating.take();
+                            match updating.filter(|_| is_wanted) {
+                                Some(Updating::Offered(update)) => self.load_update(update),
+                                Some(Updating::Ready(_, installer)) => {
+                                    self.install(ui.ctx(), &installer);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                });
+            });
+        });
+    }
+
     fn show_problems(&mut self, ui: &mut Ui) {
         if self.problems.is_empty() {
             return;
         }
         let c = look::colours(ui);
-        let frame = egui::Frame::new()
-            .fill(c.surface)
-            .stroke(egui::Stroke::new(1.0, c.amber))
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(12, 6));
+        let frame = notice(ui, c.amber);
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(Icon::Warning.text(16.0).color(c.amber));
@@ -1048,6 +1163,7 @@ impl App {
             files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
         });
         self.follow_export(ctx);
+        self.follow_update(ctx);
         // What is being exported stays what is shown.
         if self.export.is_none() {
             self.add(dropped);
@@ -1083,6 +1199,15 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.close();
     }
+}
+
+/// The box around a message at the top.
+fn notice(ui: &Ui, line: egui::Color32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(look::colours(ui).surface)
+        .stroke(egui::Stroke::new(1.0, line))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(12, 6))
 }
 
 /// The type of the first video, until the user picks one.

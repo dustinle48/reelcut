@@ -12,6 +12,8 @@ struct User {
     /// The name, place and state of everything a screen reader can find.
     things: Vec<Thing>,
     size: Vec2,
+    /// Whether the app has asked to be closed.
+    is_closing: bool,
 }
 
 struct Thing {
@@ -47,6 +49,7 @@ impl User {
             app,
             things: Vec::new(),
             size: vec2(1000.0, 700.0),
+            is_closing: false,
         };
         for name in names {
             user.app.change(|edit| {
@@ -74,6 +77,10 @@ impl User {
         self.app.update(&ctx);
         let mut output = ctx.run_ui(input, |ui| self.app.window(ui));
         output.textures_delta.clear();
+        let commands = output.viewport_output.values().flat_map(|v| &v.commands);
+        self.is_closing |= commands
+            .into_iter()
+            .any(|command| *command == egui::ViewportCommand::Close);
         let Some(update) = output.platform_output.accesskit_update else {
             return;
         };
@@ -879,6 +886,62 @@ fn no_video_is_added_during_an_export() {
 
     user.gets(drop());
     user.wait_until(|user| user.app.edit.clips().len() == 3);
+}
+
+/// A download that ends with this.
+fn loading(result: Result<PathBuf, String>) -> Option<Updating> {
+    let thread = std::thread::spawn(move || result);
+    while !thread.is_finished() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(Updating::Loading(Update::default(), thread))
+}
+
+/// A program that does nothing, in place of the installer.
+fn installer() -> PathBuf {
+    "C:\\Windows\\System32\\rundll32.exe".into()
+}
+
+#[test]
+fn an_update_is_offered_and_can_wait() {
+    let mut user = User::with(&[]);
+    user.app.updating = Some(Updating::Offered(Update::default()));
+    user.wait();
+    assert!(user.has("Version") && user.find("Update").enabled);
+    user.click("Not now");
+    assert!(!user.has("Version") && !user.is_closing);
+}
+
+#[test]
+fn an_update_is_installed_after_the_download() {
+    let mut user = User::with(&[]);
+    user.app.updating = loading(Ok(installer()));
+    user.wait();
+    assert!(user.is_closing);
+}
+
+#[test]
+fn an_update_never_loses_an_edit_without_asking() {
+    let mut user = User::with(&["a"]);
+    user.app.updating = loading(Ok(installer()));
+    user.wait();
+    assert!(!user.is_closing);
+    assert!(user.has("Reelcut closes to install") && user.has("Not now"));
+    user.click("Install now");
+    assert!(user.is_closing);
+}
+
+#[test]
+fn a_failed_update_is_reported_and_can_be_tried_again() {
+    let mut user = User::with(&[]);
+    user.app.updating = loading(Err("The update couldn't be downloaded.".into()));
+    user.wait();
+    assert!(user.has("The update couldn't") && user.has("Update"));
+    let missing = folder("a_failed_update").join("missing.exe");
+    user.app.updating = loading(Ok(missing));
+    user.wait();
+    assert!(!user.is_closing);
+    assert!(user.app.problems[1].contains("couldn't be installed"));
 }
 
 #[test]

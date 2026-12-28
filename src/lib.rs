@@ -8,6 +8,7 @@ pub mod lanes;
 pub mod preview;
 pub mod progress;
 pub mod source;
+pub mod update;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]

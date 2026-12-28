@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 
 /// Keeps Windows from opening a console window for the program.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn ffmpeg() -> io::Result<Command> {
     let mut command = tool("ffmpeg.exe")?;
