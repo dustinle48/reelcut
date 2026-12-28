@@ -1,39 +1,50 @@
-# Builds the download and publishes it when a version tag such as v0.1.0 is pushed.
-# Built here and not on someone's computer, because the exe contains the paths
-# of the computer that built it.
+# Builds and tests the installers on every push, and publishes them when a
+# version tag such as v0.3.0 is pushed. Built here and not on someone's computer,
+# because the exe contains the paths of the computer that built it.
 name: Release
-on:
-  push:
-    tags: ["v*"]
+on: push
 permissions:
   contents: write
+defaults:
+  run:
+    # Stops at the first program that fails.
+    shell: pwsh -Command "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; . '{0}'"
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: ./setup.ps1
-      - run: cargo test --release --locked --test export
+      - run: cargo test --release --locked --test export --test source
       - run: cargo build --release --locked
+      - name: Make the installers
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version."
+          }
+          $ffmpeg = (Select-String src/update.rs -Pattern '^const FFMPEG: &str = "(.+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp "/DVersion=$version" /DFull installer.iss
+          & $iscc /Qp "/DVersion=$version" "/DFFmpeg=$ffmpeg" installer.iss
+          Get-ChildItem target/installer | Select-Object Name, Length
+      - run: cargo test --release --locked --test update -- --ignored installs
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          New-Item -ItemType Directory Reelcut | Out-Null
-          Copy-Item -Recurse target/release/reelcut.exe, ffmpeg Reelcut
-          $zip = "Reelcut-$env:GITHUB_REF_NAME-windows.zip"
-          Compress-Archive Reelcut $zip
           @'
-          For 64-bit Windows 10 and 11. Nothing needs to be installed.
+          For 64-bit Windows 10 and 11.
 
-          1. Download the file `Reelcut-…-windows.zip` below.
-          2. Right-click it and choose "Extract All".
-          3. Open the folder `Reelcut` and start `reelcut.exe`. Keep the folder `ffmpeg` next to it.
+          Download `Reelcut-Setup.exe` below and open it. It installs Reelcut for you alone and needs no administrator. Windows may warn about an unknown publisher, because the app isn't signed.
 
-          Windows may warn about an unknown publisher, because the app isn't signed.
+          If you have version 0.3.0 or newer, Reelcut offers the update by itself when you open it. `Reelcut-Update-….exe` is what it downloads then.
 
           Reelcut uses FFmpeg 9.1, a separate program under the GNU General Public License 3, included unchanged with its license. Its [build](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) and [source code](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) are public.
           '@ | Set-Content notes.md
-          gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "Reelcut $env:GITHUB_REF_NAME" --notes-file notes.md
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem target/installer/*.exe) --verify-tag --title "Reelcut $env:GITHUB_REF_NAME" --notes-file notes.md
+      - name: Check that the app finds it
+        if: github.ref_type == 'tag'
+        run: cargo test --release --locked --test update -- --ignored newest
