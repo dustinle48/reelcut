@@ -7,6 +7,7 @@ use crate::graph::{self, Canvas};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::{self, Read};
 use std::process::{ChildStdout, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -20,6 +21,9 @@ pub struct Frame {
 
 /// Asks the window to draw itself again.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// How loud playing is, from 0 to 100. Changes are heard at once.
+pub type Volume = Arc<AtomicU8>;
 
 /// Starts a program that turns clips into raw pictures.
 fn start_pictures(clips: &[Clip], canvas: &Canvas) -> io::Result<Running> {
@@ -184,6 +188,47 @@ impl Clock {
     }
 }
 
+/// Hands the sound to the speaker, piece by piece.
+struct Feed {
+    pairs: Receiver<Vec<[f32; 2]>>,
+    now: std::vec::IntoIter<[f32; 2]>,
+    clock: Arc<Clock>,
+    volume: Volume,
+}
+
+impl Feed {
+    fn fill(&mut self, out: &mut [f32], channels: usize) {
+        out.fill(0.0);
+        if !self.clock.is_ready() {
+            return;
+        }
+        let volume = self.volume.load(Ordering::Relaxed) as f32 / 100.0;
+        // Squared, because ears hear half the strength as much more than half as loud.
+        let strength = volume * volume;
+        let mut played = 0;
+        for place in out.chunks_exact_mut(channels) {
+            let pair = self.now.next().or_else(|| match self.pairs.try_recv() {
+                Ok(more) => {
+                    self.now = more.into_iter();
+                    self.now.next()
+                }
+                // The end of the sound: the pictures still go on.
+                Err(TryRecvError::Disconnected) => Some([0.0; 2]),
+                Err(TryRecvError::Empty) => None,
+            });
+            let Some(pair) = pair else { break };
+            let [left, right] = pair.map(|sample| sample * strength);
+            match place {
+                [single] => *single = (left + right) / 2.0,
+                [a, b, ..] => (*a, *b) = (left, right),
+                [] => {}
+            }
+            played += 1;
+        }
+        self.clock.played(played);
+    }
+}
+
 struct Speaker {
     device: cpal::Device,
     config: cpal::StreamConfig,
@@ -197,36 +242,10 @@ impl Speaker {
     }
 
     /// Plays pairs of samples, left and right, as they arrive.
-    fn play(self, pairs: Receiver<Vec<[f32; 2]>>, clock: Arc<Clock>) -> Option<cpal::Stream> {
+    fn play(self, mut feed: Feed) -> Option<cpal::Stream> {
         let channels = self.config.channels as usize;
-        let lost = clock.clone();
-        let mut now = Vec::new().into_iter();
-        let fill = move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            out.fill(0.0);
-            if !clock.is_ready() {
-                return;
-            }
-            let mut played = 0;
-            for place in out.chunks_exact_mut(channels) {
-                let pair = now.next().or_else(|| match pairs.try_recv() {
-                    Ok(more) => {
-                        now = more.into_iter();
-                        now.next()
-                    }
-                    // The end of the sound: the pictures still go on.
-                    Err(TryRecvError::Disconnected) => Some([0.0; 2]),
-                    Err(TryRecvError::Empty) => None,
-                });
-                let Some([left, right]) = pair else { break };
-                match place {
-                    [single] => *single = (left + right) / 2.0,
-                    [a, b, ..] => (*a, *b) = (left, right),
-                    [] => {}
-                }
-                played += 1;
-            }
-            clock.played(played);
-        };
+        let lost = feed.clock.clone();
+        let fill = move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, channels);
         let failed = move |_| lost.lose_sound();
         let stream = self
             .device
@@ -252,14 +271,21 @@ pub struct Player {
 
 impl Player {
     /// Plays from a time on the timeline.
-    pub fn start(clips: &[Clip], canvas: Canvas, from: f64, wake: Wake) -> Result<Player, String> {
-        Player::play(clips, canvas, from, wake, Speaker::find())
+    pub fn start(
+        clips: &[Clip],
+        canvas: Canvas,
+        from: f64,
+        volume: Volume,
+        wake: Wake,
+    ) -> Result<Player, String> {
+        Player::play(clips, canvas, from, volume, wake, Speaker::find())
     }
 
     fn play(
         clips: &[Clip],
         canvas: Canvas,
         from: f64,
+        volume: Volume,
         wake: Wake,
         speaker: Option<Speaker>,
     ) -> Result<Player, String> {
@@ -287,7 +313,12 @@ impl Player {
             programs.push(sound);
             let (to_speaker, pairs) = sync_channel(32);
             thread::spawn(move || send_sound(output, to_speaker));
-            stream = speaker.play(pairs, clock.clone());
+            stream = speaker.play(Feed {
+                pairs,
+                now: Vec::new().into_iter(),
+                clock: clock.clone(),
+                volume,
+            });
             if stream.is_none() {
                 clock.lose_sound();
             }
@@ -397,6 +428,10 @@ mod tests {
         Arc::new(|| {})
     }
 
+    fn full() -> Volume {
+        Arc::new(AtomicU8::new(100))
+    }
+
     fn colour(frame: &Frame, x: f64, y: f64) -> [u8; 3] {
         let column = (x * (frame.width - 1) as f64) as usize;
         let row = (y * (frame.height - 1) as f64) as usize;
@@ -486,7 +521,7 @@ mod tests {
         std::fs::copy(clip("plain-4s.mp4", &PLAIN, 4), &video).unwrap();
         let clips = vec![part(&video, 1.0, 1.1); 150];
         let canvas = Canvas::of(&clips).unwrap().fit(64, 64, 30_000);
-        let mut player = Player::play(&clips, canvas, 0.0, no_wake(), None).unwrap();
+        let mut player = Player::play(&clips, canvas, 0.0, full(), no_wake(), None).unwrap();
         wait(|| player.take());
     }
 
@@ -527,7 +562,7 @@ mod tests {
     fn plays_across_clips() {
         let clips = two_clips();
         let canvas = Canvas::of(&clips).unwrap();
-        let mut player = Player::play(&clips, canvas, 0.0, no_wake(), None).unwrap();
+        let mut player = Player::play(&clips, canvas, 0.0, full(), no_wake(), None).unwrap();
         let mut greys = Vec::new();
         let started = Instant::now();
         while !player.ended() {
@@ -556,7 +591,7 @@ mod tests {
     fn starts_in_the_middle() {
         let clips = two_clips();
         let canvas = Canvas::of(&clips).unwrap();
-        let mut player = Player::play(&clips, canvas, 1.5, no_wake(), None).unwrap();
+        let mut player = Player::play(&clips, canvas, 1.5, full(), no_wake(), None).unwrap();
         assert!((player.position() - 1.5).abs() < 0.1);
         let frame = wait(|| player.take());
         assert!(near(colour(&frame, 0.5, 0.5), [grey(7); 3], 12));
@@ -566,7 +601,7 @@ mod tests {
     fn stopping_stops_the_programs() {
         let clips = two_clips();
         let canvas = Canvas::of(&clips).unwrap();
-        let player = Player::start(&clips, canvas, 0.0, no_wake()).unwrap();
+        let player = Player::start(&clips, canvas, 0.0, full(), no_wake()).unwrap();
         let ids: Vec<u32> = player._programs.iter().map(|p| p.0.id()).collect();
         assert!(!ids.is_empty());
         drop(player);
@@ -577,6 +612,38 @@ mod tests {
                 .unwrap();
             assert!(!String::from_utf8_lossy(&list.stdout).contains("ffmpeg"));
         }
+    }
+
+    #[test]
+    fn volume_changes_what_is_heard_at_once() {
+        let clock = Arc::new(Clock::new(0.0, 5.0, Some(48000)));
+        clock.ready();
+        let (send, pairs) = sync_channel(1);
+        send.send(vec![[0.8, -0.4]; 100]).unwrap();
+        let volume = full();
+        let mut feed = Feed {
+            pairs,
+            now: Vec::new().into_iter(),
+            clock: clock.clone(),
+            volume: volume.clone(),
+        };
+        let mut heard = |percent| {
+            volume.store(percent, Ordering::Relaxed);
+            let mut out = [9.0; 4];
+            feed.fill(&mut out, 2);
+            out
+        };
+        assert_eq!(heard(100), [0.8, -0.4, 0.8, -0.4]);
+        let half = heard(50);
+        assert!(half[0] > 0.0 && half[0] < 0.8, "{half:?}");
+        assert_eq!(half[1], -half[0] / 2.0);
+        assert!(heard(10)[0] < half[0]);
+        assert_eq!(heard(0).map(f32::abs), [0.0; 4]);
+        assert_eq!(
+            clock.position(),
+            8.0 / 48000.0,
+            "silence takes its time too"
+        );
     }
 
     #[test]

@@ -6,18 +6,20 @@ mod timeline;
 
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
-    self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Ui, Vec2, vec2,
+    self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Slider, Ui,
+    Vec2, WidgetInfo, vec2,
 };
 use look::Icon;
 use picture::{Grip, Picture};
 use reelcut::edit::{Clip, Crop, Edit, End, INSIDE, SMALLEST};
 use reelcut::export::{FileType, Saved, export};
 use reelcut::graph::Canvas;
-use reelcut::preview::{Player, Stills, Wake};
+use reelcut::preview::{Player, Stills, Volume, Wake};
 use reelcut::progress::Progress;
 use reelcut::source::Source;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -92,6 +94,12 @@ struct App {
     /// How the picture shown was made.
     canvas: Option<Canvas>,
     player: Option<Player>,
+    /// How loud playing is. Exports keep the sound as it is.
+    volume: Volume,
+    /// The volume to go back to after muting.
+    loud: u8,
+    /// The slider, once it was drawn.
+    volume_id: Option<Id>,
     wake: Wake,
 
     /// Where exports go. `None`: next to the first video.
@@ -142,6 +150,9 @@ impl App {
             is_stale: false,
             canvas: None,
             player: None,
+            volume: Arc::new(AtomicU8::new(100)),
+            loud: 100,
+            volume_id: None,
             wake,
             folder: None,
             file_type: None,
@@ -247,7 +258,8 @@ impl App {
         let total = self.edit.seconds();
         let is_at_end = self.edit.step(self.playhead, true) >= total;
         let from = if is_at_end { 0.0 } else { self.playhead };
-        match Player::start(self.edit.clips(), canvas, from, self.wake.clone()) {
+        let volume = self.volume.clone();
+        match Player::start(self.edit.clips(), canvas, from, volume, self.wake.clone()) {
             Ok(player) => self.player = Some(player),
             Err(problem) => self.problems.push(problem),
         }
@@ -678,7 +690,30 @@ impl App {
             let total = egui::RichText::new(clock(self.edit.seconds()));
             let total = total.color(look::colours(ui).weak);
             time(ui, Layout::left_to_right(Align::Center), total);
+            self.volume(ui);
         });
+    }
+
+    fn volume(&mut self, ui: &mut Ui) {
+        let mut volume = self.volume.load(Ordering::Relaxed);
+        let (icon, name) = match volume {
+            0 => (Icon::SoundOff, "Sound on"),
+            _ => (Icon::SoundOn, "Mute"),
+        };
+        if look::icon_button(ui, icon, name).clicked() {
+            volume = if volume == 0 { self.loud } else { 0 };
+        }
+        let slider = Slider::new(&mut volume, 0..=100).step_by(5.0);
+        let slider = look::slider(ui, slider);
+        slider.widget_info(|| WidgetInfo::slider(ui.is_enabled(), volume as f64, "Volume"));
+        self.volume_id = Some(slider.id);
+        slider.on_hover_text(format!(
+            "Volume {volume} %, only while playing here. The saved video stays as loud as it is."
+        ));
+        if volume > 0 {
+            self.loud = volume;
+        }
+        self.volume.store(volume, Ordering::Relaxed);
     }
 
     fn cutting(&mut self, ui: &mut Ui) {
@@ -948,9 +983,10 @@ impl App {
     }
 
     /// egui moves the focus with the arrow keys. Here they move the playhead,
-    /// except in menus.
+    /// except in menus and on the volume.
     fn take_arrows(&mut self, ctx: &egui::Context, input: &mut RawInput) {
-        if Popup::is_any_open(ctx) {
+        let focused = ctx.memory(|memory| memory.focused());
+        if Popup::is_any_open(ctx) || focused.is_some() && focused == self.volume_id {
             return;
         }
         let is_cropping = self.cropping.is_some();

@@ -1,11 +1,11 @@
 //! Fonts, colours, icons and the buttons used all over the window.
 
-use eframe::egui::style::WidgetVisuals;
+use eframe::egui::style::{HandleShape, WidgetVisuals};
 use eframe::egui::{
     Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin,
-    Response, RichText, Role, Stroke, TextStyle, Theme, Ui, Visuals, WidgetInfo, vec2,
+    Response, RichText, Role, Slider, Stroke, TextStyle, Theme, Ui, Visuals, WidgetInfo, vec2,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const HEAVY: &str = "heavy";
@@ -109,26 +109,36 @@ pub fn colours(ui: &Ui) -> &'static Colours {
     }
 }
 
+fn fonts(folder: &Path) -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let fallbacks = fonts.families[&FontFamily::Proportional].clone();
+    for (family, files) in [
+        (FontFamily::Proportional, vec!["segoeui.ttf"]),
+        (FontFamily::Name(HEAVY.into()), vec!["seguisb.ttf"]),
+        // The first came with Windows 11. Windows 10 has only the second.
+        (
+            FontFamily::Name(ICONS.into()),
+            vec!["SegoeIcons.ttf", "segmdl2.ttf"],
+        ),
+    ] {
+        let mut names = Vec::new();
+        for file in files {
+            if let Ok(data) = std::fs::read(folder.join(file)) {
+                let data = Arc::new(FontData::from_owned(data));
+                fonts.font_data.insert(file.into(), data);
+                names.push(file.into());
+            }
+        }
+        names.extend(fallbacks.clone());
+        fonts.families.insert(family, names);
+    }
+    fonts
+}
+
 /// Uses the fonts that come with Windows, and the colours above.
 pub fn apply(ctx: &Context) {
     let windows = std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into());
-    let folder = PathBuf::from(windows).join("Fonts");
-    let mut fonts = FontDefinitions::default();
-    let fallbacks = fonts.families[&FontFamily::Proportional].clone();
-    for (family, file) in [
-        (FontFamily::Proportional, "segoeui.ttf"),
-        (FontFamily::Name(HEAVY.into()), "seguisb.ttf"),
-        (FontFamily::Name(ICONS.into()), "SegoeIcons.ttf"),
-    ] {
-        let mut names = fallbacks.clone();
-        if let Ok(data) = std::fs::read(folder.join(file)) {
-            let data = Arc::new(FontData::from_owned(data));
-            fonts.font_data.insert(file.into(), data);
-            names.insert(0, file.into());
-        }
-        fonts.families.insert(family, names);
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(fonts(&PathBuf::from(windows).join("Fonts")));
 
     ctx.set_visuals_of(Theme::Light, LIGHT.visuals(Theme::Light));
     ctx.set_visuals_of(Theme::Dark, DARK.visuals(Theme::Dark));
@@ -148,8 +158,8 @@ pub fn apply(ctx: &Context) {
     });
 }
 
-/// Icons from the font that Windows 11 draws its own with.
-#[derive(Clone, Copy)]
+/// Icons from the fonts that Windows draws its own with.
+#[derive(Clone, Copy, Debug)]
 pub enum Icon {
     Add,
     Crop,
@@ -164,6 +174,8 @@ pub enum Icon {
     Remove,
     Rotate,
     Selection,
+    SoundOff,
+    SoundOn,
     Undo,
     Video,
     Warning,
@@ -187,6 +199,8 @@ impl Icon {
             Icon::Remove => "\u{E711}",
             Icon::Rotate => "\u{E7AD}",
             Icon::Selection => "\u{E8B0}",
+            Icon::SoundOff => "\u{E74F}",
+            Icon::SoundOn => "\u{E767}",
             Icon::Undo => "\u{E7A7}",
             Icon::Video => "\u{E714}",
             Icon::Warning => "\u{E7BA}",
@@ -251,6 +265,26 @@ pub fn tool_button(ui: &mut Ui, icon: Icon, name: &str, chosen: bool) -> Respons
     response
 }
 
+/// A slider with a thin line and a round handle, as high as a button.
+pub fn slider(ui: &mut Ui, slider: Slider) -> Response {
+    let c = colours(ui);
+    let response = ui.scope(|ui| {
+        ui.spacing_mut().slider_rail_height = 4.0;
+        let widgets = &mut ui.visuals_mut().widgets;
+        // The line has the colour of `inactive` too.
+        widgets.inactive.bg_fill = c.weak;
+        widgets.hovered.bg_fill = c.text;
+        widgets.active.bg_fill = c.surface;
+        widgets.active.fg_stroke = Stroke::new(3.0, c.blue_text);
+        // egui makes the handle nearly as high as the slider.
+        widgets.inactive.expansion = -5.5;
+        widgets.hovered.expansion = -4.5;
+        widgets.active.expansion = -3.5;
+        ui.add(slider.handle_shape(HandleShape::Circle).show_value(false))
+    });
+    response.inner
+}
+
 /// Gives a button that shows an icon a name that can be read aloud.
 pub fn named(response: Response, name: &str) -> Response {
     let enabled = response.enabled();
@@ -277,6 +311,54 @@ mod tests {
         };
         let (a, b) = (light(a), light(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    const ALL: [Icon; 20] = [
+        Icon::Add,
+        Icon::Crop,
+        Icon::Done,
+        Icon::Down,
+        Icon::Error,
+        Icon::Next,
+        Icon::Pause,
+        Icon::Play,
+        Icon::Previous,
+        Icon::Razor,
+        Icon::Remove,
+        Icon::Rotate,
+        Icon::Selection,
+        Icon::SoundOff,
+        Icon::SoundOn,
+        Icon::Undo,
+        Icon::Video,
+        Icon::Warning,
+        Icon::ZoomIn,
+        Icon::ZoomOut,
+    ];
+
+    /// Windows 10 has only the older of the two icon fonts.
+    #[test]
+    fn icons_are_there_on_windows_10_and_11() {
+        for file in ["segmdl2.ttf", "SegoeIcons.ttf"] {
+            let folder = crate::common::folder(&format!("icons_{file}"));
+            let font = Path::new("C:\\Windows\\Fonts").join(file);
+            std::fs::copy(font, folder.join(file)).unwrap();
+            let mut fonts = fonts(&folder);
+            // Without the fonts for text, which have a sign for some of these too.
+            let icons = fonts.families.get_mut(&FontFamily::Name(ICONS.into()));
+            icons.unwrap().retain(|name| name == file);
+            let ctx = Context::default();
+            ctx.set_fonts(fonts);
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for icon in ALL {
+                    let sign = icon.text(14.0);
+                    let id = FontId::new(14.0, FontFamily::Name(ICONS.into()));
+                    let is_there = ui.fonts_mut(|f| f.has_glyphs(&id, sign.text()));
+                    assert!(is_there, "{file}: {icon:?}");
+                }
+            });
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

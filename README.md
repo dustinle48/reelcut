@@ -4,7 +4,7 @@ A simple video editor for Windows. Cut, join, crop and rotate your videos, then 
 
 ## [Download the newest version](https://github.com/dustinle48/reelcut/releases/latest)
 
-For 64-bit Windows. Nothing needs to be installed.
+For 64-bit Windows 10 and 11. Nothing needs to be installed.
 
 1. Open the link above and download the file `Reelcut-…-windows.zip`, listed under "Assets".
 2. Right-click the file and choose "Extract All".
@@ -25,7 +25,8 @@ Windows may warn about an unknown publisher, because the app isn't signed.
 1. Choose "Add videos", or drop them into the window.
 2. Move to a place on the timeline, then choose "Cut before", "Split" or "Cut after".
 3. Choose "Crop" or "Rotate" if the picture needs it.
-4. Choose where to save and the type, then "Export".
+4. The volume next to "Play" is only for listening. The saved video stays as loud as it is.
+5. Choose where to save and the type, then "Export".
 
 | Key | What it does |
 |---|---|

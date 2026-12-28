@@ -6,7 +6,7 @@
 
 web
 
-This is the closest value impeccable has. Reelcut is a Windows 11 desktop app made with Rust and egui: no HTML, no browser.
+This is the closest value impeccable has. Reelcut is a Windows 10 and 11 desktop app made with Rust and egui: no HTML, no browser.
 
 ## Stack
 

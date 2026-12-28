@@ -289,6 +289,57 @@ fn tab_goes_through_the_clips() {
     assert_eq!(seen[..3], [0, 1, 2]);
 }
 
+fn volume(user: &User) -> u8 {
+    user.app.volume.load(Ordering::Relaxed)
+}
+
+#[test]
+fn changes_the_volume_with_the_mouse() {
+    let mut user = User::with(&["a"]);
+    user.size = vec2(760.0, 560.0);
+    user.wait();
+    assert_eq!(volume(&user), 100);
+    let slider = user.find("Volume").place;
+    assert!(
+        slider.height() >= 32.0 && slider.right() <= 744.0,
+        "{slider}"
+    );
+    user.drag(slider.right_center(), slider.center());
+    assert_eq!(volume(&user), 50);
+    user.click("Mute");
+    assert_eq!(volume(&user), 0);
+    user.click("Sound on");
+    assert_eq!(volume(&user), 50, "as loud as before");
+    // Dragging to the left end is the same as muting.
+    user.drag(slider.center(), slider.left_center());
+    assert_eq!(volume(&user), 0);
+    user.click("Sound on");
+    assert!(volume(&user) > 0);
+}
+
+#[test]
+fn changes_the_volume_with_the_keyboard() {
+    let mut user = User::with(&["a"]);
+    let slider = user.find("Volume").id;
+    for _ in 0..30 {
+        user.press(Key::Tab);
+        let focused = user.ctx.memory(|memory| memory.focused());
+        if focused.map(|id| id.accesskit_id()) == Some(slider) {
+            break;
+        }
+    }
+    user.press(Key::ArrowLeft);
+    user.press(Key::ArrowLeft);
+    assert_eq!(volume(&user), 90);
+    user.press(Key::ArrowRight);
+    assert_eq!(volume(&user), 95);
+    user.assert_playhead(0.0);
+    user.press(Key::Tab);
+    user.press(Key::ArrowRight);
+    assert_eq!(volume(&user), 95);
+    user.assert_playhead(1.0 / 30.0);
+}
+
 #[test]
 fn focus_follows_a_moved_clip() {
     let mut user = User::with(&["a", "b"]);
@@ -872,6 +923,8 @@ fn everything_can_be_reached_with_tab() {
         "Back one picture",
         "Play",
         "Forward one picture",
+        "Mute",
+        "Volume",
         "Cut before",
         "Split",
         "Cut after",

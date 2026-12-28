@@ -13,6 +13,7 @@ The reasons behind the behaviour are in [the design document](docs/superpowers/s
 - What is being exported stays what is shown: nothing can be changed or added meanwhile.
 - Every change can be undone, and what was cut can be brought back.
 - Nothing is uploaded.
+- It runs on Windows 10 and 11. Fonts and icons come from Windows, so check that both have them: `SegoeIcons.ttf` is only in 11.
 - Text in the window is plain language, with no words like "codec", "encode", "stream" or "FFmpeg".
 - Everything works from the keyboard and has a name for screen readers. Click targets are at least 32 points high, nothing is shown by colour alone, and "Export" is the only coloured button.
 

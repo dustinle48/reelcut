@@ -77,6 +77,7 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
   - A clip that was deleted whole comes back with Undo, or by adding the video again.
 - **Precision:** the timeline zooms (buttons, or Ctrl and the mouse wheel) around the playhead, and "Fit" shows everything again. The step buttons and arrow keys move one frame, with Shift one second.
 - **Merge:** the whole timeline is exported as one video, in order.
+- **Volume:** a mute button and a slider beside the play buttons. They change only how loud it plays while editing; the saved video stays as loud as it is **(my call)**. The app starts at full volume.
 - **Rotate:** a quarter turn clockwise per click, for the clip at the playhead. An existing crop turns with the picture.
 - **Crop:** shows the whole picture of the clip at the playhead, with a box to drag by its edges, corners or middle, and dims what will go. Only "Reset", "Cancel" and "Done" are offered meanwhile.
 - **Undo:** steps back through every change to the timeline. One drag is one step. Nothing asks for confirmation.
@@ -116,7 +117,7 @@ Quality is fixed at a level where the loss can't be seen. Files can be larger th
 
 ## Constraints
 
-- Windows 11, Rust, plain words in the window. Nothing is uploaded.
+- Windows 10 and 11, Rust, plain words in the window. Nothing is uploaded.
 - FFmpeg 9.1, the "essentials" build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), in an `ffmpeg` folder next to the app. The setup script downloads it (about 114 MB) and checks its SHA-256.
 - That build is licensed under GPLv3. This is no issue for own use. Sharing the app means meeting its terms for FFmpeg.
 - No C++ build tools are assumed, as with Reelmend.
