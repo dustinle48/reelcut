@@ -4,5 +4,10 @@ pub mod edit;
 pub mod export;
 pub mod ffmpeg;
 pub mod graph;
+pub mod preview;
 pub mod progress;
 pub mod source;
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
