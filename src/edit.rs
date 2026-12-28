@@ -8,7 +8,7 @@ pub const SHORTEST: f64 = 0.1;
 /// Times closer together than this are the same.
 const SAME: f64 = 1e-6;
 /// How far before the end of a clip the playhead stays to still be on it.
-const INSIDE: f64 = 0.001;
+pub const INSIDE: f64 = 0.001;
 /// The smallest side of a crop, in pixels.
 pub const SMALLEST: u32 = 32;
 
@@ -44,7 +44,7 @@ pub enum End {
     Finish,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Edit {
     clips: Vec<Clip>,
     past: Vec<Vec<Clip>>,
@@ -117,6 +117,48 @@ impl Edit {
             begins += clip.seconds();
         }
         None
+    }
+
+    /// The nearest place on the timeline where a picture begins.
+    pub fn snap(&self, time: f64) -> f64 {
+        let Some(Spot { clip: n, at }) = self.find(time) else {
+            return 0.0;
+        };
+        let clip = &self.clips[n];
+        let at = clip.source.nearest_picture(at).clamp(clip.start, clip.end);
+        self.begins(n) + at - clip.start
+    }
+
+    /// The place of the picture before or after the one at a time.
+    pub fn step(&self, time: f64, forward: bool) -> f64 {
+        let Some(Spot { clip: n, at }) = self.find(time) else {
+            return 0.0;
+        };
+        let clip = &self.clips[n];
+        let fps = clip.source.fps as f64 / 1000.0;
+        // The small part makes up for rounding: 2.9999 is picture 3.
+        let picture = (at.min(clip.end - INSIDE) * fps + 0.01).floor();
+        let at = (picture + if forward { 1.0 } else { -1.0 }) / fps;
+        let begins = self.begins(n);
+        if at > clip.start - SAME {
+            return begins + at.min(clip.end) - clip.start;
+        }
+        match n.checked_sub(1) {
+            Some(before) => {
+                let fps = self.clips[before].source.fps as f64 / 1000.0;
+                (begins - 1.0 / fps).max(self.begins(before))
+            }
+            None => 0.0,
+        }
+    }
+
+    /// Whether a change at a time would do anything.
+    pub fn can(&self, change: fn(&mut Edit, f64) -> Option<f64>, time: f64) -> bool {
+        let mut copy = Edit {
+            clips: self.clips.clone(),
+            past: Vec::new(),
+        };
+        change(&mut copy, time).is_some()
     }
 
     fn remember(&mut self) {
@@ -634,5 +676,56 @@ mod tests {
             assert_eq!(state(&edit), before, "change {n}");
         }
         assert!(!Edit::default().undo());
+    }
+
+    #[test]
+    fn snaps_to_pictures() {
+        // 0 to 3 and 6 to 10 of "a": 90 and 120 pictures.
+        let edit = gap();
+        assert!((edit.snap(1.01) - 1.0).abs() < 1e-9);
+        assert!((edit.snap(1.02) - 31.0 / 30.0).abs() < 1e-9);
+        assert!((edit.snap(2.99) - 3.0).abs() < 1e-9);
+        assert_eq!(edit.snap(-1.0), 0.0);
+        assert!((edit.snap(99.0) - 7.0).abs() < 1e-9);
+        assert_eq!(Edit::default().snap(1.0), 0.0);
+    }
+
+    #[test]
+    fn steps_through_every_picture() {
+        let edit = gap();
+        let mut time = 0.0;
+        for picture in 1..=210 {
+            time = edit.step(time, true);
+            let expected = picture as f64 / 30.0;
+            assert!((time - expected).abs() < 1e-6, "{picture}: {time}");
+        }
+        assert!(
+            (edit.step(time, true) - 7.0).abs() < 1e-6,
+            "stays at the end"
+        );
+        // The picture at the end is the last one, 209.
+        for picture in (0..=208).rev() {
+            time = edit.step(time, false);
+            let expected = picture as f64 / 30.0;
+            assert!((time - expected).abs() < 1e-6, "{picture}: {time}");
+        }
+        assert_eq!(edit.step(0.0, false), 0.0);
+    }
+
+    #[test]
+    fn steps_on_after_a_cut() {
+        let mut edit = edit("ab");
+        let playhead = edit.cut_after(5.0).unwrap();
+        assert!((edit.step(playhead, true) - 5.0).abs() < 1e-6);
+        assert!((edit.step(playhead, false) - 148.0 / 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn says_what_can_be_done() {
+        let edit = edit("a");
+        assert!(edit.can(Edit::split, 5.0));
+        assert!(!edit.can(Edit::split, 0.0));
+        assert!(!edit.can(Edit::uncut, 5.0));
+        assert_eq!(text(&edit), "a0-10");
     }
 }

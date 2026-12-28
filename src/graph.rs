@@ -7,9 +7,10 @@ use std::process::Command;
 /// More pictures per second than this only make the file larger.
 const MOST_FPS: u32 = 60_000;
 const SAMPLE_RATE: u32 = 48_000;
-/// Rounding must not make a clip miss its first picture. This is less than the
-/// time between two pictures.
-const EARLIER: f64 = 0.001;
+/// A clip must not miss its first picture because of rounding. Frame rates are
+/// rounded too, which adds up to some milliseconds in a long video. This is less
+/// than the time between two pictures.
+const EARLIER: f64 = 0.004;
 /// How much more of a clip is read than is shown, for the same reason.
 const LONGER: f64 = 0.1;
 

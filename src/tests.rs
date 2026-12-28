@@ -1,0 +1,493 @@
+//! Uses the window as a person would, without showing it.
+
+use super::*;
+use crate::common::{Look, PLAIN, clip as make_clip, folder};
+use eframe::egui::accesskit::{NodeId, Role, Toggled};
+use eframe::egui::{PointerButton, Pos2, Rect, pos2};
+use std::time::Instant;
+
+struct User {
+    ctx: egui::Context,
+    app: App,
+    /// The name, place and state of everything a screen reader can find.
+    things: Vec<Thing>,
+}
+
+struct Thing {
+    id: NodeId,
+    name: String,
+    role: Role,
+    place: Rect,
+    enabled: bool,
+    chosen: bool,
+}
+
+fn source(name: &str, seconds: f64) -> Source {
+    Source {
+        path: name.into(),
+        width: 640,
+        height: 360,
+        fps: 30000,
+        seconds,
+        picture: 0,
+        sound: None,
+    }
+}
+
+impl User {
+    /// Opens the window with videos of 10 seconds, which don't exist as files.
+    fn with(names: &[&str]) -> User {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let app = App::new(&ctx);
+        let mut user = User {
+            ctx,
+            app,
+            things: Vec::new(),
+        };
+        for name in names {
+            user.app.change(|edit| {
+                edit.add(Arc::new(source(name, 10.0)));
+                None
+            });
+        }
+        user.wait();
+        user
+    }
+
+    fn does(&mut self, events: Vec<Event>) {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let ctx = self.ctx.clone();
+        self.app.take_arrows(&ctx, &mut input);
+        self.app.update(&ctx);
+        let mut output = ctx.run_ui(input, |ui| self.app.window(ui));
+        output.textures_delta.clear();
+        let Some(update) = output.platform_output.accesskit_update else {
+            return;
+        };
+        let things = update.nodes.iter().filter_map(|(id, node)| {
+            let b = node.bounds()?;
+            Some(Thing {
+                id: *id,
+                name: node.label().or(node.value())?.to_string(),
+                role: node.role(),
+                place: Rect::from_min_max(
+                    pos2(b.x0 as f32, b.y0 as f32),
+                    pos2(b.x1 as f32, b.y1 as f32),
+                ),
+                enabled: !node.is_disabled(),
+                chosen: node.toggled() == Some(Toggled::True) || node.is_selected() == Some(true),
+            })
+        });
+        self.things = things.collect();
+    }
+
+    /// Lets the window draw what has changed.
+    fn wait(&mut self) {
+        self.does(vec![]);
+        self.does(vec![]);
+    }
+
+    fn key(&mut self, modifiers: Modifiers, key: Key) {
+        self.does(vec![Event::ModifiersChanged(modifiers)]);
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.does(vec![event(true)]);
+        self.does(vec![event(false)]);
+        self.does(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.wait();
+    }
+
+    fn press(&mut self, key: Key) {
+        self.key(Modifiers::NONE, key);
+    }
+
+    #[track_caller]
+    fn find(&self, name: &str) -> &Thing {
+        let found = self
+            .things
+            .iter()
+            .find(|thing| thing.name.starts_with(name));
+        found.unwrap_or_else(|| panic!("there is no “{name}”"))
+    }
+
+    fn button(&mut self, at: Pos2, pressed: bool) {
+        self.does(vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn click_at(&mut self, at: Pos2) {
+        self.does(vec![Event::PointerMoved(at)]);
+        self.button(at, true);
+        self.button(at, false);
+        self.wait();
+    }
+
+    #[track_caller]
+    fn click(&mut self, name: &str) {
+        let at = self.find(name).place.center();
+        self.click_at(at);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.hold(from, to);
+        self.button(to, false);
+        self.wait();
+    }
+
+    /// Drags without letting go.
+    fn hold(&mut self, from: Pos2, to: Pos2) {
+        self.does(vec![Event::PointerMoved(from)]);
+        self.button(from, true);
+        for step in 1..=4 {
+            let at = from + (to - from) * step as f32 / 4.0;
+            self.does(vec![Event::PointerMoved(at)]);
+        }
+        self.wait();
+    }
+
+    /// Where a time is on the timeline, halfway down the clips.
+    fn at(&self, time: f64) -> Pos2 {
+        let first = self.find_clip(0).place;
+        let second = first.width() as f64 / self.app.edit.clips()[0].seconds();
+        pos2(first.left() + (time * second) as f32, first.center().y)
+    }
+
+    fn find_clip(&self, clip: usize) -> &Thing {
+        let id = timeline::clip_id(clip).accesskit_id();
+        self.things.iter().find(|thing| thing.id == id).unwrap()
+    }
+
+    /// The clips as text, such as "a0-10 b2-5".
+    fn clips(&self) -> String {
+        let clips = self.app.edit.clips().iter().map(|clip| {
+            let round = |time: f64| (time * 10.0).round() / 10.0;
+            let name = timeline::file_name(clip);
+            format!("{name}{}-{}", round(clip.start), round(clip.end))
+        });
+        clips.collect::<Vec<_>>().join(" ")
+    }
+
+    #[track_caller]
+    fn assert_playhead(&self, expected: f64) {
+        let playhead = self.app.playhead;
+        assert!(
+            (playhead - expected).abs() < 0.02,
+            "{playhead}, not {expected}"
+        );
+    }
+}
+
+#[test]
+fn cuts_with_the_keyboard() {
+    let mut user = User::with(&["a", "b"]);
+    user.app.seek(14.0);
+    user.press(Key::Q);
+    assert_eq!(user.clips(), "a0-10 b4-10");
+    user.assert_playhead(10.0);
+    user.app.seek(13.0);
+    user.press(Key::W);
+    assert_eq!(user.clips(), "a0-10 b4-7");
+    user.press(Key::U);
+    assert_eq!(user.clips(), "a0-10 b4-10");
+    user.key(Modifiers::CTRL, Key::K);
+    assert_eq!(user.clips(), "a0-10 b4-7 b7-10");
+    user.press(Key::Delete);
+    // The playhead was just before the split, so the piece before it is gone.
+    assert_eq!(user.app.edit.clips().len(), 2);
+    for expected in ["a0-10 b4-7 b7-10", "a0-10 b4-10", "a0-10 b4-7"] {
+        user.key(Modifiers::CTRL, Key::Z);
+        assert_eq!(user.clips(), expected);
+    }
+}
+
+#[test]
+fn holding_a_key_cuts_once() {
+    let mut user = User::with(&["a", "b", "c"]);
+    let event = Event::Key {
+        key: Key::Delete,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..3 {
+        user.does(vec![event.clone()]);
+    }
+    assert_eq!(user.clips(), "b0-10 c0-10");
+}
+
+#[test]
+fn arrows_move_the_playhead_and_clips() {
+    let mut user = User::with(&["a", "b", "c"]);
+    user.click("Undo");
+    user.click("Undo");
+    user.app.change(|edit| {
+        edit.add(Arc::new(source("b", 10.0)));
+        None
+    });
+    user.wait();
+    user.press(Key::ArrowRight);
+    user.assert_playhead(1.0 / 30.0);
+    user.key(Modifiers::SHIFT, Key::ArrowRight);
+    user.assert_playhead(31.0 / 30.0);
+    user.press(Key::ArrowLeft);
+    user.assert_playhead(1.0);
+    user.key(Modifiers::CTRL, Key::ArrowRight);
+    assert_eq!(user.clips(), "b0-10 a0-10");
+    user.assert_playhead(11.0);
+    user.key(Modifiers::CTRL, Key::ArrowRight);
+    user.key(Modifiers::CTRL, Key::ArrowLeft);
+    assert_eq!(user.clips(), "a0-10 b0-10");
+}
+
+#[test]
+fn arrows_leave_the_focus_alone() {
+    let mut user = User::with(&["a"]);
+    user.press(Key::Tab);
+    user.press(Key::Tab);
+    let focused = user.ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some());
+    user.press(Key::ArrowRight);
+    assert_eq!(user.ctx.memory(|memory| memory.focused()), focused);
+    user.assert_playhead(1.0 / 30.0);
+}
+
+#[test]
+fn tab_goes_through_the_clips() {
+    let mut user = User::with(&["a", "b", "c"]);
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        user.press(Key::Tab);
+        let focused = user.ctx.memory(|memory| memory.focused());
+        if let Some(clip) = (0..3).find(|n| focused == Some(timeline::clip_id(*n))) {
+            seen.push(clip);
+            user.assert_playhead(clip as f64 * 10.0);
+        }
+    }
+    assert_eq!(seen[..3], [0, 1, 2]);
+}
+
+#[test]
+fn focus_follows_a_moved_clip() {
+    let mut user = User::with(&["a", "b"]);
+    user.ctx
+        .memory_mut(|m| m.request_focus(timeline::clip_id(0)));
+    user.key(Modifiers::CTRL, Key::ArrowRight);
+    let focused = user.ctx.memory(|memory| memory.focused());
+    assert_eq!(focused, Some(timeline::clip_id(1)));
+    assert_eq!(user.clips(), "b0-10 a0-10");
+}
+
+#[test]
+fn space_plays_unless_a_button_is_chosen() {
+    let silent = Look {
+        sound: false,
+        ..PLAIN
+    };
+    let video = make_clip("silent-4s.mp4", &silent, 4);
+    let mut user = User::with(&[]);
+    user.app.add([video]);
+    let started = Instant::now();
+    while user.app.edit.clips().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+        user.wait();
+    }
+    user.wait();
+    user.press(Key::Space);
+    assert!(user.app.player.is_some());
+    while user.app.playhead < 0.3 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+        user.wait();
+    }
+    user.press(Key::Space);
+    assert!(user.app.player.is_none());
+
+    // Clicking a button with the mouse must not make Space press it again.
+    user.click("Split");
+    assert_eq!(user.app.edit.clips().len(), 2);
+    user.press(Key::Space);
+    assert!(user.app.player.is_some());
+    user.press(Key::Space);
+
+    // Focus "Undo", which is after "Add videos".
+    user.ctx.memory_mut(|memory| memory.stop_text_input());
+    user.press(Key::Tab);
+    user.press(Key::Tab);
+    user.press(Key::Space);
+    assert!(user.app.player.is_none());
+    assert_eq!(user.app.edit.clips().len(), 1);
+}
+
+#[test]
+fn clicking_moves_the_playhead_and_the_razor_splits() {
+    let mut user = User::with(&["a", "b"]);
+    user.click_at(user.at(13.0));
+    user.assert_playhead(13.0);
+    user.press(Key::C);
+    assert!(user.find("Razor").chosen);
+    user.click_at(user.at(4.0));
+    assert_eq!(user.clips(), "a0-4 a4-10 b0-10");
+    user.assert_playhead(4.0);
+    user.press(Key::V);
+    user.click_at(user.at(2.0));
+    assert_eq!(user.app.edit.clips().len(), 3);
+}
+
+#[test]
+fn dragging_an_end_is_one_step() {
+    let mut user = User::with(&["a", "b"]);
+    let (end, to) = (
+        user.at(10.0) - vec2(3.0, 0.0),
+        user.at(6.0) - vec2(3.0, 0.0),
+    );
+    user.hold(end, to);
+    assert_eq!(
+        user.clips(),
+        "a0-10 b0-10",
+        "not changed before it is let go"
+    );
+    user.assert_playhead(6.0);
+    let shown = user.app.draft.as_ref().unwrap();
+    assert!((shown.clips()[0].end - 6.0).abs() < 0.05);
+    user.button(to, false);
+    user.wait();
+    assert_eq!(user.clips(), "a0-6 b0-10");
+    // Back out again, further than the video goes.
+    let end = user.at(6.0) - vec2(3.0, 0.0);
+    user.drag(end, end + vec2(900.0, 0.0));
+    assert_eq!(user.clips(), "a0-10 b0-10");
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(user.clips(), "a0-6 b0-10");
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(user.clips(), "a0-10 b0-10");
+}
+
+#[test]
+fn dragging_the_start_follows_the_pointer() {
+    let mut user = User::with(&["a", "b"]);
+    let start = user.at(10.0) + vec2(3.0, 0.0);
+    let to = user.at(14.0) + vec2(3.0, 0.0);
+    user.hold(start, to);
+    let shown = user.find_clip(1).place.left();
+    assert!(
+        (shown - to.x).abs() < 6.0,
+        "{shown}, the pointer is at {}",
+        to.x
+    );
+    user.button(to, false);
+    user.wait();
+    assert_eq!(user.clips(), "a0-10 b4-10");
+    user.assert_playhead(10.0);
+}
+
+#[test]
+fn clicking_an_end_changes_nothing() {
+    let mut user = User::with(&["a"]);
+    user.click_at(user.at(0.0) + vec2(3.0, 0.0));
+    assert_eq!(user.clips(), "a0-10");
+    user.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(user.clips(), "", "only adding it is left to undo");
+}
+
+#[test]
+fn dragging_a_clip_moves_it() {
+    let mut user = User::with(&["a", "b", "c"]);
+    user.drag(user.at(3.0), user.at(27.0));
+    assert_eq!(user.clips(), "b0-10 c0-10 a0-10");
+    user.drag(user.at(25.0), user.at(12.0));
+    assert_eq!(user.clips(), "b0-10 a0-10 c0-10");
+    user.drag(user.at(5.0), user.at(8.0));
+    assert_eq!(user.clips(), "b0-10 a0-10 c0-10");
+}
+
+#[test]
+fn dragging_the_ruler_moves_the_playhead() {
+    let mut user = User::with(&["a", "b"]);
+    let ruler =
+        |time: f64, user: &User| pos2(user.at(time).x, user.find_clip(0).place.top() - 20.0);
+    user.drag(ruler(2.0, &user), ruler(15.0, &user));
+    user.assert_playhead(15.0);
+}
+
+#[test]
+fn buttons_do_what_they_say() {
+    let mut user = User::with(&["a", "b"]);
+    assert!(!user.find("Uncut").enabled);
+    assert!(!user.find("Cut before").enabled);
+    user.app.seek(4.0);
+    user.wait();
+    user.click("Cut before");
+    assert_eq!(user.clips(), "a4-10 b0-10");
+    assert!(user.find("Uncut").enabled);
+    user.click("Uncut");
+    assert_eq!(user.clips(), "a0-10 b0-10");
+    user.click("Delete");
+    assert_eq!(user.clips(), "b0-10");
+    user.click("Undo");
+    assert_eq!(user.clips(), "a0-10 b0-10");
+    let clip = user.find("b, clip 2 of 2");
+    assert_eq!(clip.role, Role::Button);
+}
+
+#[test]
+fn everything_deleted_can_come_back() {
+    let mut user = User::with(&["a"]);
+    user.click("Delete");
+    assert_eq!(user.clips(), "");
+    user.find("Choose videos");
+    user.click("Undo");
+    assert_eq!(user.clips(), "a0-10");
+}
+
+#[test]
+fn zoom_buttons_keep_the_playhead_in_view() {
+    let mut user = User::with(&["a", "b"]);
+    user.app.seek(18.0);
+    user.wait();
+    for _ in 0..8 {
+        user.click("Zoom in");
+    }
+    assert_eq!(user.app.view.seconds, 1.0);
+    let view = user.app.view;
+    assert!(view.from <= 18.0 && view.from + view.seconds >= 18.0);
+    user.click("Fit");
+    assert_eq!(user.app.view.seconds, 20.0);
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_is_named() {
+    let folder = folder("a_file_that_cannot_be_opened_is_named");
+    let text = folder.join("letter.mp4");
+    std::fs::write(&text, "Dear reader").unwrap();
+    let first = make_clip("plain-4s.mp4", &PLAIN, 4);
+    let second = make_clip("plain-10s.mp4", &PLAIN, 10);
+    let mut user = User::with(&[]);
+    user.app.add([first, text, second]);
+    let started = Instant::now();
+    while user.app.opening > 0 {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+        user.wait();
+    }
+    assert_eq!(user.clips(), "plain-4s.mp40-4 plain-10s.mp40-10");
+    user.wait();
+    user.find("“letter.mp4”");
+    user.click("Close");
+    assert!(user.app.problems.is_empty());
+}

@@ -20,6 +20,12 @@ pub struct Source {
 const NOT_A_VIDEO: &str = "This isn't a video the app can open.";
 
 impl Source {
+    /// The time of the picture nearest to a time.
+    pub fn nearest_picture(&self, time: f64) -> f64 {
+        let fps = self.fps as f64 / 1000.0;
+        (time * fps).round() / fps
+    }
+
     /// The error is meant for the user.
     pub fn open(path: &Path) -> Result<Source, String> {
         // An absolute path can't be mistaken for an option.

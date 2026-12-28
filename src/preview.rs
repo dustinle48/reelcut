@@ -249,7 +249,7 @@ pub struct Player {
     /// A picture that isn't due yet.
     next: Option<Frame>,
     _stream: Option<cpal::Stream>,
-    programs: Vec<Running>,
+    _programs: Vec<Running>,
 }
 
 impl Player {
@@ -304,7 +304,7 @@ impl Player {
             taken: 0,
             next: None,
             _stream: stream,
-            programs,
+            _programs: programs,
         })
     }
 
@@ -538,7 +538,7 @@ mod tests {
         let clips = two_clips();
         let canvas = Canvas::of(&clips).unwrap();
         let player = Player::start(&clips, canvas, 0.0, no_wake()).unwrap();
-        let ids: Vec<u32> = player.programs.iter().map(|p| p.0.id()).collect();
+        let ids: Vec<u32> = player._programs.iter().map(|p| p.0.id()).collect();
         assert!(!ids.is_empty());
         drop(player);
         for id in ids {

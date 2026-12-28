@@ -422,3 +422,16 @@ fn folder_missing() {
     let message = export(&clips, FileType::Mp4, &folder, &Progress::default()).unwrap_err();
     assert!(message.contains("gone"), "{message}");
 }
+
+/// A frame rate like 30000/1001 is only known in thousandths, so after half an
+/// hour a time that means a picture can lie some milliseconds after it.
+#[test]
+fn a_start_just_after_a_picture_keeps_it() {
+    let clips = [part(&counting(), 37.0 / 30.0 + 0.003, 45.0 / 30.0)];
+    let saved = mp4("a_start_just_after_a_picture_keeps_it", &clips);
+    let level = colour_at(&saved, 0.0, 0.5, 0.5)[0];
+    assert!(
+        level.abs_diff((37.0 * 4.0 * 255.0 / 219.0) as u8) <= 2,
+        "{level}"
+    );
+}

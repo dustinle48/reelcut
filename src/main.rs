@@ -1,1 +1,648 @@
-fn main() {}
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod look;
+mod picture;
+mod timeline;
+
+use eframe::egui::{
+    self, Align, Button, Event, Id, Key, Layout, Margin, Modifiers, Popup, RawInput, Ui, Vec2, vec2,
+};
+use look::Icon;
+use picture::Picture;
+use reelcut::edit::{Edit, End, INSIDE};
+use reelcut::graph::Canvas;
+use reelcut::preview::{Player, Stills, Wake};
+use reelcut::source::Source;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+use timeline::{Asked, Tool, View, clock};
+
+const NAME: &str = "Reelcut";
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 700.0])
+            .with_min_inner_size([760.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        NAME,
+        options,
+        Box::new(|cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            app.add(std::env::args_os().skip(1).map(PathBuf::from));
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+type Opened = (PathBuf, Result<Source, String>);
+
+struct App {
+    edit: Edit,
+    /// The edit as it would be if the clip end that is being dragged were let go.
+    draft: Option<Edit>,
+    tool: Tool,
+    view: View,
+    /// Seconds on the timeline.
+    playhead: f64,
+
+    picture: Picture,
+    stills: Stills,
+    /// The picture shown isn't the one at the playhead any more.
+    is_stale: bool,
+    /// How the picture shown was made.
+    canvas: Option<Canvas>,
+    player: Option<Player>,
+    wake: Wake,
+
+    /// Videos are opened one after the other, so they are added in this order.
+    to_open: Sender<PathBuf>,
+    opened: Receiver<Opened>,
+    opening: usize,
+    problems: Vec<String>,
+    /// Arrow keys that were pressed since the window was last drawn.
+    arrows: Vec<(Key, Modifiers)>,
+}
+
+impl App {
+    fn new(ctx: &egui::Context) -> Self {
+        look::apply(ctx);
+        let wake: Wake = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (to_open, paths) = channel::<PathBuf>();
+        let (send, opened) = channel();
+        let opener_wake = wake.clone();
+        std::thread::spawn(move || {
+            for path in paths {
+                let source = Source::open(&path);
+                if send.send((path, source)).is_err() {
+                    return;
+                }
+                opener_wake();
+            }
+        });
+        Self {
+            edit: Edit::default(),
+            draft: None,
+            tool: Tool::Selection,
+            view: View::fit(0.0),
+            playhead: 0.0,
+            picture: Picture::default(),
+            stills: Stills::new(wake.clone()),
+            is_stale: false,
+            canvas: None,
+            player: None,
+            wake,
+            to_open,
+            opened,
+            opening: 0,
+            problems: Vec::new(),
+            arrows: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            self.opening += 1;
+            self.to_open.send(path).expect("the opener waits for more");
+        }
+    }
+
+    fn pick_videos(&mut self) {
+        let videos = rfd::FileDialog::new()
+            .add_filter("Videos", &["mp4", "m4v", "mov", "mkv", "webm", "avi"])
+            .add_filter("All files", &["*"])
+            .pick_files();
+        self.add(videos.unwrap_or_default());
+    }
+
+    /// Adds the videos that have been opened.
+    fn collect(&mut self) {
+        while let Ok((path, source)) = self.opened.try_recv() {
+            self.opening -= 1;
+            match source {
+                Ok(source) => self.change(|edit| {
+                    edit.add(Arc::new(source));
+                    None
+                }),
+                Err(reason) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    let name = name.to_string_lossy();
+                    self.problems.push(format!("“{name}”: {reason}"));
+                }
+            }
+        }
+    }
+
+    /// Changes the edit. `change` can say where the playhead goes.
+    fn change(&mut self, change: impl FnOnce(&mut Edit) -> Option<f64>) {
+        self.player = None;
+        let shows_all = self.view.seconds >= self.edit.seconds();
+        let playhead = change(&mut self.edit);
+        if shows_all {
+            self.view = View::fit(self.edit.seconds());
+        }
+        self.seek(playhead.unwrap_or(self.playhead));
+    }
+
+    fn seek(&mut self, time: f64) {
+        self.player = None;
+        let total = self.edit.seconds();
+        self.playhead = time.clamp(0.0, total);
+        self.view.follow(self.playhead, total);
+        self.is_stale = true;
+    }
+
+    /// Moves a clip. The playhead goes with it, and stays on the same picture if
+    /// it was on the clip.
+    fn move_clip(&mut self, clip: usize, place: usize) {
+        let playhead = self.playhead;
+        self.change(|edit| {
+            let begins = edit.begins(clip);
+            let into = match edit.find(playhead) {
+                Some(spot) if spot.clip == clip => playhead - begins,
+                _ => 0.0,
+            };
+            edit.move_to(clip, place);
+            Some(edit.begins(place) + into)
+        });
+    }
+
+    fn undo(&mut self) {
+        self.change(|edit| {
+            edit.undo();
+            None
+        });
+    }
+
+    fn play_or_pause(&mut self) {
+        if self.player.is_some() {
+            self.seek(self.playhead);
+            return;
+        }
+        let Some(canvas) = self.canvas else { return };
+        // From the start again if there is nothing left to play.
+        let total = self.edit.seconds();
+        let is_at_end = self.edit.step(self.playhead, true) >= total;
+        let from = if is_at_end { 0.0 } else { self.playhead };
+        match Player::start(self.edit.clips(), canvas, from, self.wake.clone()) {
+            Ok(player) => self.player = Some(player),
+            Err(problem) => self.problems.push(problem),
+        }
+    }
+
+    /// Shows what has been made since the last time.
+    fn show_new_pictures(&mut self, ctx: &egui::Context) {
+        let still = self.stills.take();
+        let Some(player) = &mut self.player else {
+            if let Some(still) = still {
+                self.picture.set(ctx, still);
+            }
+            return;
+        };
+        if let Some(frame) = player.take() {
+            self.picture.set(ctx, Ok(frame));
+        }
+        let total = self.edit.seconds();
+        if player.ended() {
+            self.seek(total);
+        } else {
+            self.playhead = player.position().min(total);
+            self.view.follow(self.playhead, total);
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    fn keys(&mut self, ui: &Ui) {
+        let arrows = std::mem::take(&mut self.arrows);
+        if Popup::is_any_open(ui.ctx()) {
+            return;
+        }
+        // Holding a key must not cut more than once.
+        let pressed = |modifiers: Modifiers, wanted: Key| {
+            ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event, Event::Key { key, pressed: true, repeat: false, modifiers: m, .. }
+                        if *key == wanted && m.matches_logically(modifiers))
+                })
+            })
+        };
+        if pressed(Modifiers::CTRL, Key::O) {
+            self.pick_videos();
+        }
+        if pressed(Modifiers::CTRL, Key::Z) {
+            self.undo();
+        }
+        let Some(spot) = self.edit.find(self.playhead) else {
+            return;
+        };
+        let clip_id = timeline::clip_id(spot.clip);
+        let focused = ui.memory(|memory| memory.focused());
+        let is_on_clip =
+            (0..self.edit.clips().len()).any(|n| focused == Some(timeline::clip_id(n)));
+        // On a button, it presses the button.
+        if pressed(Modifiers::NONE, Key::Space) && (focused.is_none() || is_on_clip) {
+            self.play_or_pause();
+        }
+        for (key, modifiers) in arrows {
+            let forward = key == Key::ArrowRight;
+            if modifiers.ctrl {
+                let place = spot.clip.checked_add_signed(if forward { 1 } else { -1 });
+                if let Some(place) = place.filter(|place| *place < self.edit.clips().len()) {
+                    self.move_clip(spot.clip, place);
+                    if focused == Some(clip_id) {
+                        ui.memory_mut(|memory| memory.request_focus(timeline::clip_id(place)));
+                    }
+                }
+            } else if modifiers.shift {
+                let by = if forward { 1.0 } else { -1.0 };
+                self.seek(self.edit.snap(self.playhead + by));
+            } else {
+                self.seek(self.edit.step(self.playhead, forward));
+            }
+        }
+        if pressed(Modifiers::CTRL, Key::K) {
+            self.at_playhead(Edit::split);
+        }
+        for (key, change) in [
+            (Key::Q, Edit::cut_before as Change),
+            (Key::W, Edit::cut_after),
+            (Key::U, Edit::uncut),
+            (Key::Delete, Edit::delete),
+        ] {
+            if pressed(Modifiers::NONE, key) {
+                self.at_playhead(change);
+            }
+        }
+        if pressed(Modifiers::NONE, Key::V) {
+            self.tool = Tool::Selection;
+        }
+        if pressed(Modifiers::NONE, Key::C) {
+            self.tool = Tool::Razor;
+        }
+    }
+
+    fn at_playhead(&mut self, change: Change) {
+        let playhead = self.playhead;
+        if self.edit.can(change, playhead) {
+            self.change(|edit| change(edit, playhead));
+        }
+    }
+
+    fn window(&mut self, ui: &mut Ui) {
+        let window = ui.max_rect();
+        let ground = egui::Frame::new().fill(look::colours(ui).ground);
+        egui::CentralPanel::default()
+            .frame(ground.inner_margin(Margin::same(16)))
+            .show(ui, |ui| self.show(ui));
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            show_drop(ui, window);
+        }
+        // A click can change something already drawn above it.
+        if ui.input(|i| !i.events.is_empty()) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        self.keys(ui);
+        self.top(ui);
+        self.show_problems(ui);
+        if self.edit.clips().is_empty() {
+            self.drop_area(ui);
+            return;
+        }
+        ui.add_space(4.0);
+        let gaps = ui.spacing().item_spacing.y * 4.0 + 8.0;
+        let below = look::HEIGHT * 2.0 + timeline::HEIGHT + gaps;
+        let room = vec2(ui.available_width(), ui.available_height() - below);
+        self.preview(ui, room);
+        self.transport(ui);
+        ui.add_space(8.0);
+        self.cutting(ui);
+        self.timeline(ui);
+    }
+
+    fn top(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let button = Button::new((Icon::Add.text(12.0), "Add videos"));
+            let button = look::named(ui.add(button), "Add videos");
+            if button.on_hover_text("Ctrl+O, or drop them here").clicked() {
+                self.pick_videos();
+            }
+            let button = Button::new((Icon::Undo.text(12.0), "Undo"));
+            let button = look::named(ui.add_enabled(self.edit.can_undo(), button), "Undo");
+            if button.on_hover_text("Ctrl+Z").clicked() {
+                self.undo();
+            }
+            if self.opening > 0 {
+                let videos = if self.opening == 1 { "video" } else { "videos" };
+                ui.weak(format!("Opening {} {videos}…", self.opening));
+            }
+        });
+    }
+
+    fn show_problems(&mut self, ui: &mut Ui) {
+        if self.problems.is_empty() {
+            return;
+        }
+        let c = look::colours(ui);
+        let frame = egui::Frame::new()
+            .fill(c.surface)
+            .stroke(egui::Stroke::new(1.0, c.amber))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(12, 6));
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(Icon::Warning.text(16.0).color(c.amber));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let is_closed = look::icon_button(ui, Icon::Remove, "Close").clicked();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        const MOST: usize = 3;
+                        let mut lines = self.problems.clone();
+                        if lines.len() > MOST {
+                            lines.truncate(MOST);
+                            lines.push(format!("And {} more.", self.problems.len() - MOST));
+                        }
+                        ui.add(egui::Label::new(lines.join("\n")).wrap());
+                    });
+                    if is_closed {
+                        self.problems.clear();
+                    }
+                });
+            });
+        });
+    }
+
+    /// Shown until there are videos.
+    fn drop_area(&mut self, ui: &mut Ui) {
+        let c = look::colours(ui);
+        let frame = egui::Frame::new()
+            .fill(c.surface)
+            .stroke(egui::Stroke::new(1.0, c.line))
+            .corner_radius(8);
+        frame.show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.vertical_centered(|ui| {
+                const HEIGHT: f32 = 180.0;
+                ui.add_space(((ui.available_height() - HEIGHT) / 2.0).max(0.0));
+                ui.label(Icon::Video.text(40.0).color(c.blue_text));
+                ui.add_space(12.0);
+                ui.label(look::heavy("Drop your videos here").size(20.0));
+                ui.weak("MP4, MOV, MKV, WebM and AVI. They play one after the other.");
+                ui.add_space(16.0);
+                let button = Button::new(look::heavy("Choose videos"));
+                if ui.add(button.min_size(vec2(132.0, 36.0))).clicked() {
+                    self.pick_videos();
+                }
+                ui.add_space(16.0);
+                ui.weak("Your originals are never changed, and nothing is uploaded.");
+            });
+        });
+    }
+
+    fn preview(&mut self, ui: &mut Ui, room: Vec2) {
+        let edit = self.draft.as_ref().unwrap_or(&self.edit);
+        let Some(finished) = Canvas::of(edit.clips()) else {
+            return;
+        };
+        let canvas = picture::canvas(finished, room, ui.pixels_per_point());
+        if self.player.is_none() && (self.is_stale || self.canvas != Some(canvas)) {
+            if let Some(spot) = edit.find(self.playhead) {
+                let clip = edit.clips()[spot.clip].clone();
+                self.stills.ask(clip, spot.at, canvas);
+            }
+            self.canvas = Some(canvas);
+            self.is_stale = false;
+        }
+        self.picture.show(ui, room, canvas);
+    }
+
+    fn transport(&mut self, ui: &mut Ui) {
+        const TIME: f32 = 88.0;
+        const PLAY: f32 = 96.0;
+        let gap = ui.spacing().item_spacing.x;
+        let width = 2.0 * TIME + PLAY + 2.0 * look::HEIGHT + 4.0 * gap;
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - width) / 2.0);
+            let time = |ui: &mut Ui, layout: Layout, text: egui::RichText| {
+                ui.allocate_ui_with_layout(vec2(TIME, look::HEIGHT), layout, |ui| {
+                    ui.set_min_width(TIME);
+                    ui.label(text)
+                });
+            };
+            let right = Layout::right_to_left(Align::Center);
+            time(ui, right, look::heavy(clock(self.playhead)));
+            if look::icon_button(ui, Icon::Previous, "Back one picture (Left)").clicked() {
+                self.seek(self.edit.step(self.playhead, false));
+            }
+            let (icon, text) = match self.player {
+                Some(_) => (Icon::Pause, "Pause"),
+                None => (Icon::Play, "Play"),
+            };
+            let button = Button::new((icon.text(12.0), text)).min_size(vec2(PLAY, look::HEIGHT));
+            let button = look::named(ui.add(button), text);
+            if button.on_hover_text("Space").clicked() {
+                self.play_or_pause();
+            }
+            if look::icon_button(ui, Icon::Next, "Forward one picture (Right)").clicked() {
+                self.seek(self.edit.step(self.playhead, true));
+            }
+            let total = egui::RichText::new(clock(self.edit.seconds()));
+            let total = total.color(look::colours(ui).weak);
+            time(ui, Layout::left_to_right(Align::Center), total);
+        });
+    }
+
+    fn cutting(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (name, change, hint) in [
+                (
+                    "Cut before",
+                    Edit::cut_before as Change,
+                    "Drops the part of this clip before the playhead (Q)",
+                ),
+                ("Split", Edit::split, "Makes two clips of this one (Ctrl+K)"),
+                (
+                    "Cut after",
+                    Edit::cut_after,
+                    "Drops the part of this clip after the playhead (W)",
+                ),
+                (
+                    "Uncut",
+                    Edit::uncut,
+                    "Brings back what was cut at the nearest end of this clip (U)",
+                ),
+                ("Delete", Edit::delete, "Takes this clip out (Delete)"),
+            ] {
+                let can = self.edit.can(change, self.playhead);
+                let button = ui.add_enabled(can, Button::new(name));
+                let button = button.on_hover_text(hint).on_disabled_hover_text(hint);
+                if button.clicked() {
+                    self.at_playhead(change);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let total = self.edit.seconds();
+                let zoomed = self.view.seconds < total;
+                let fit = ui.add_enabled(zoomed, Button::new("Fit"));
+                if fit.on_hover_text("Shows the whole timeline").clicked() {
+                    self.view = View::fit(total);
+                }
+                let mut zoom = |factor| {
+                    self.view.zoom(factor, self.playhead, total);
+                    self.view.follow(self.playhead, total);
+                };
+                let hint = "(Ctrl and the mouse wheel)";
+                if look::icon_button(ui, Icon::ZoomIn, &format!("Zoom in {hint}")).clicked() {
+                    zoom(2.0);
+                }
+                if look::icon_button(ui, Icon::ZoomOut, &format!("Zoom out {hint}")).clicked() {
+                    zoom(0.5);
+                }
+            });
+        });
+    }
+
+    fn timeline(&mut self, ui: &mut Ui) {
+        let asked = ui.horizontal_top(|ui| {
+            let column = vec2(look::HEIGHT, timeline::HEIGHT);
+            ui.allocate_ui_with_layout(column, Layout::top_down(Align::Center), |ui| {
+                ui.add_space(timeline::CLIPS);
+                for (tool, icon, name) in [
+                    (
+                        Tool::Selection,
+                        Icon::Selection,
+                        "Select, move and trim (V)",
+                    ),
+                    (Tool::Razor, Icon::Razor, "Razor: split where you click (C)"),
+                ] {
+                    if look::tool_button(ui, icon, name, self.tool == tool).clicked() {
+                        self.tool = tool;
+                    }
+                }
+            });
+            let edit = self.draft.as_ref().unwrap_or(&self.edit);
+            timeline::show(ui, edit, &mut self.view, self.tool, self.playhead)
+        });
+        let Some(asked) = asked.inner else { return };
+        match asked {
+            Asked::Seek(time) => self.seek(time),
+            Asked::Split(time) => {
+                if self.edit.can(Edit::split, time) {
+                    self.change(|edit| edit.split(time));
+                }
+            }
+            Asked::Move { clip, place } => self.move_clip(clip, place),
+            Asked::Trim {
+                clip,
+                end,
+                to,
+                done,
+            } => self.trim(clip, end, to, done),
+        }
+    }
+
+    fn trim(&mut self, clip: usize, end: End, to: f64, done: bool) {
+        if done {
+            if let Some(draft) = self.draft.take() {
+                self.change(|edit| {
+                    *edit = draft;
+                    None
+                });
+            }
+            return;
+        }
+        let now = &self.edit.clips()[clip];
+        let (start, finish) = match end {
+            End::Start => (to, now.end),
+            End::Finish => (now.start, to),
+        };
+        let mut draft = self.edit.clone();
+        draft.trim(clip, start, finish);
+        // Shows the picture at the end that is being dragged.
+        self.playhead = match end {
+            End::Start => draft.begins(clip),
+            End::Finish => draft.begins(clip + 1) - INSIDE,
+        };
+        self.player = None;
+        self.is_stale = true;
+        self.draft = Some(draft);
+    }
+
+    /// egui moves the focus with the arrow keys. Here they move the playhead,
+    /// except in menus.
+    fn take_arrows(&mut self, ctx: &egui::Context, input: &mut RawInput) {
+        if Popup::is_any_open(ctx) {
+            return;
+        }
+        input.events.retain(|event| match event {
+            Event::Key {
+                key: key @ (Key::ArrowLeft | Key::ArrowRight),
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                self.arrows.push((*key, *modifiers));
+                false
+            }
+            _ => true,
+        });
+    }
+
+    fn update(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
+        });
+        self.add(dropped);
+        self.collect();
+        self.show_new_pictures(ctx);
+    }
+}
+
+type Change = fn(&mut Edit, f64) -> Option<f64>;
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut RawInput) {
+        self.take_arrows(ctx, input);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.window(ui);
+    }
+}
+
+/// Says that files dragged over the window can be dropped.
+fn show_drop(ui: &Ui, window: egui::Rect) {
+    let c = look::colours(ui);
+    let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("drop"));
+    let painter = ui.ctx().layer_painter(layer);
+    painter.rect(
+        window.shrink(8.0),
+        8.0,
+        c.surface.gamma_multiply(0.9),
+        egui::Stroke::new(3.0, c.blue),
+        egui::StrokeKind::Inside,
+    );
+    let font = egui::FontId::proportional(24.0);
+    let center = egui::Align2::CENTER_CENTER;
+    painter.text(window.center(), center, "Drop to add", font, c.text);
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+mod tests;
