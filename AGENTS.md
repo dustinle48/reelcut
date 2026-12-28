@@ -12,7 +12,7 @@ The reasons behind the behaviour are in [the design document](docs/superpowers/s
 - The preview and the export use the same filters, from `src/graph.rs`. Never build a second set.
 - What is being exported stays what is shown: nothing can be changed or added meanwhile.
 - Every change can be undone, and what was cut can be brought back.
-- Nothing is uploaded.
+- Nothing about the user or their videos leaves the computer: not the videos, not their names, no statistics. Only `src/update.rs` may use the internet, and only for what it does now. Every file goes through `ffprobe()` in `src/ffmpeg.rs` first, which refuses everything but videos. The user calls this essential.
 - It runs on Windows 10 and 11. Fonts and icons come from Windows, so check that both have them: `SegoeIcons.ttf` is only in 11.
 - Text in the window is plain language, with no words like "codec", "encode", "stream" or "FFmpeg".
 - Everything works from the keyboard and has a name for screen readers. Click targets are at least 32 points high, nothing is shown by colour alone, and "Export" is the only coloured button.
@@ -33,9 +33,7 @@ cargo fmt
 
 Run all tests before calling a change done. Clippy gives no warnings; keep it that way.
 
-To use the app elsewhere, copy `reelcut.exe` together with the folder `ffmpeg`.
-
-To publish a download, set the version in `Cargo.toml`, commit, then push a tag such as `v0.1.0`. `.github/workflows/release.yml` builds it on GitHub and adds the ZIP to the releases. Never upload an exe built on someone's computer: it contains their user name.
+To publish a version, set it in `Cargo.toml`, commit, then push a tag such as `v0.3.0`. `.github/workflows/release.yml` makes the installers with `installer.iss`, tests them on GitHub and publishes them. Installed apps then offer the update. Its files must keep their names, because installed apps look for them. When changing the version of FFmpeg, change it in `setup.ps1` and `src/update.rs`. Never upload an exe built on someone's computer: it contains their user name.
 
 ## Build setup
 
@@ -62,6 +60,7 @@ The project builds without Microsoft's C++ build tools, as Reelmend does: toolch
 | `src/lanes.rs` | Small pictures and loudness for the timeline |
 | `src/source.rs` | The facts about one video |
 | `src/ffmpeg.rs` | Finds and starts FFmpeg |
+| `src/update.rs` | Finds, downloads and starts updates |
 | `src/progress.rs` | Progress and cancelling |
 
 Words used in the code:
@@ -76,6 +75,7 @@ Words used in the code:
 - `tests/common/mod.rs` makes clips with FFmpeg and measures results. Clips are kept in `target/clips`; delete them after changing how they are made.
 - `tests/export.rs` exports for real and checks lengths, colours, sound and likeness to the original.
 - `src/tests.rs` uses the window as a person would, with keys and mouse, without showing it. Add a case here for every bug in the window, and see it fail before fixing it.
+- `tests/update.rs` installs the app and uses the internet, so it only runs on GitHub.
 - How it looks isn't tested: start it and look, in light and dark.
 
 ## Where things stand

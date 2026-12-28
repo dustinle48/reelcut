@@ -23,7 +23,7 @@ Claude's reading, which the user has not confirmed: it is partly for finishing w
 - Saving a half-finished edit for later.
 - Choosing quality, size or frame rate **(my call)**.
 - Exporting without making the picture again. Every export re-encodes at a quality where the loss can't be seen, as Premiere does. The user chose this over copying footage unchanged, which can't crop and may start a cut seconds early.
-- Installer, updates, translations, macOS or Linux **(my call)**.
+- Translations, macOS or Linux **(my call)**.
 
 ## What would make it a failure
 
@@ -77,6 +77,7 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
   - A clip that was deleted whole comes back with Undo, or by adding the video again.
 - **Precision:** the timeline zooms (buttons, or Ctrl and the mouse wheel) around the playhead, and "Fit" shows everything again. The step buttons and arrow keys move one frame, with Shift one second.
 - **Merge:** the whole timeline is exported as one video, in order.
+- **Brightness:** a slider beside "Rotate" for the clip at the playhead, also in the saved video. It changes the tones between black and white, which stay as they are, so nothing turns grey or is lost **(my call)**. One drag is one change to undo.
 - **Volume:** a mute button and a slider beside the play buttons. They change only how loud it plays while editing; the saved video stays as loud as it is **(my call)**. The app starts at full volume.
 - **Rotate:** a quarter turn clockwise per click, for the clip at the playhead. An existing crop turns with the picture.
 - **Crop:** shows the whole picture of the clip at the playhead, with a box to drag by its edges, corners or middle, and dims what will go. Only "Reset", "Cancel" and "Done" are offered meanwhile.
@@ -114,6 +115,22 @@ The user mostly shortens videos and fixes the picture, with 2 to 10 videos of 5 
 | AVI | MPEG-4 | MP3, because old players expect these in AVI |
 
 Quality is fixed at a level where the loss can't be seen. Files can be larger than the originals. WebM exports will be clearly slower than the others.
+
+### Installing and updating
+
+- `Reelcut-Setup.exe` installs the app for one user, without an administrator.
+- An installed app asks GitHub for the newest version when it is opened. If there is one, a message offers it, and nothing happens without a click on "Update". The user chose this over updating by itself.
+- Installing closes the app and opens it again. If there is a video in the window, the app asks once more, because edits can't be saved.
+- The update is about 5 MB, because it leaves out FFmpeg as long as that stays the same.
+- Not signed, so Windows may warn when the installer is opened.
+
+### Data protection
+
+The user calls this essential. Videos, their names and everything about them stay on the computer.
+
+- Only `src/update.rs` uses the internet. It asks GitHub two fixed questions and says nothing about the user or their videos. GitHub sees the internet address of the computer, as every website does.
+- Files that aren't videos are refused, because some are lists that make FFmpeg open other files or addresses.
+- There are no statistics, crash reports or accounts.
 
 ## Constraints
 
